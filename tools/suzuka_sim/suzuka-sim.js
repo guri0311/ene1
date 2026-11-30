@@ -10,10 +10,10 @@
  *   標高は図の曲線を 50m ごとに読み取り (±1m 程度)、1 周で元の高さに戻るように少しだけ補正している。
  *   カーブの位置と半径は図の破線の範囲。曲がれる速さは √(横のグリップ x g x 半径) とする。
  *
- * 車: チームの車 (総重量 70kg ドライバー込み、CFRP のモノコックとカウル、IRC EC-R 20x1.75 4.9bar、
+ * 車: チームの車 (総重量 70kg ドライバー込み、CFRP のモノコックとカウル、IRC EC-R 14 インチ 4.9bar、
  *   モーター M1048 24V 仕様 (自動進角・可変界磁付き)、スプロケット 25T → 60T)。モーターはメーカーの
- *   特性図 (24V、電流ごとの回転数と効率) に合わせたモデルで、回転が上がって電圧が足りなくなると界磁を
- *   弱めて回す (弱め方の上限と損失は見積もり)。空気抵抗と転がり抵抗は実測がないので見積もり (DEFAULTS)。
+ *   特性図 (24V、電流ごとの回転数と効率) に合わせたモデル。可変界磁はドライバーが 5 段で切り替え
+ *   (5 段目は無負荷 約 110km/h。チームの見立て)、ここではいちばん良い段にすぐ切り替える (間の段と損失は見積もり)。空気抵抗と転がり抵抗は実測がないので見積もり (DEFAULTS)。
  * 電池: 単 3 を 20 本直列 x 2 並列 (公称 24V)、1 本 20mΩ。サーキットブレーカー 10A (熱動式)。
  */
 (function (root, factory) {
@@ -137,14 +137,18 @@
     cdA: 0.05,             // 空気抵抗係数 x 前面投影面積 [m^2] (CFRP カウル。上位チーム並みの見積もり)
     airDensity: 1.2,       // [kg/m^3]
     latG: 0.7,             // カーブで出せる横の加速度 [g]
-    tireDiameterM: 0.50,   // IRC EC-R 20x1.75 (ETRTO 47-406) の外径
+    tireDiameterM: 0.348,  // IRC EC-R 14 インチの外径 (チーム。14x1.75 = ETRTO 47-254 として 254 + 2 x 47 = 348mm。太さは見積もり)
     gearRatio: 60 / 25,    // ドリブン 60T / ドライブ 25T
     chainEff: 0.97,        // チェーンの効率
     ctrlEff: 0.97,         // モーターコントローラーの効率
     motorMaxA: 30,         // コントローラーがモーターに流す電流の上限 [A] (発進の力を決める)
     maxDuty: 0.98,         // コントローラーが出せる電圧の割合
-    fieldMin: 0.75,        // 可変界磁で弱められる下限 (特性図の界磁に対する割合。0.75 なら回転数は約 1.33 倍まで)
-    fieldLoss: 2.0,        // 界磁を弱めたときに増える銅損の割合 (弱めた分 x この値だけ銅損が増える。見積もり)
+    // 可変界磁はドライバーが切り替える (チーム)。段は fieldSteps 個で、1 段目は特性図のまま、いちばん上の段が fieldMin。
+    // 5 段目は無負荷で約 110km/h (チームの見立て。24V・60T・外径 0.348m で界磁そのままの無負荷は 48.7km/h なので
+    // 48.7 ÷ 110 ≒ 0.442)。間の段は等しく分ける (見積もり)。シミュレーションは、いちばん良い段にすぐ切り替える運転
+    fieldMin: 0.442,       // いちばん弱めた段の界磁 (特性図の界磁に対する割合。0.442 なら回転数は約 2.26 倍まで)
+    fieldSteps: 5,         // 界磁の段の数 (チーム)
+    fieldLoss: 0,          // 界磁を弱めたときに増える銅損の割合 (弱めた分 x この値だけ増える)。根拠がないので 0 (2026-11-30 に 2.0 から変えた)
     // 惰性のとき (電流 0) もモーターがチェーンで回されると、鉄損と軸受けの摩擦がブレーキになる。
     // 特性図の無負荷の損失 (24V・1780rpm で約 10W) から、モーター軸で約 0.054N·m の引きずりとする。
     // ワンウェイクラッチで切り離すなら false。コギングは 1 回転で打ち消し合うので、平均の抵抗には入れない
@@ -241,32 +245,37 @@
   }
 
   // 駆動: 欲しいタイヤの力 fWant [N]、速さ v [m/s] のとき、実際の力・電池の電流・モーター電流を求める。
-  // 界磁の強さ k (1 = 特性図のまま) を、いちばん大きな力が出るものに選ぶ (可変界磁・自動進角)
+  // 界磁の段 k (1 = 特性図のまま) は、いちばん大きな力が出るものを選ぶ (ドライバーがすぐに切り替える)。
+  // 欲しい力が出るなら、いちばん強い界磁 (効率がよい) のままにする。
+  // モーター電流は「欲しい電流」「電池の電流の上限」「電圧の上限 (逆起電力 + 内部の電圧降下 ≦ 電池の電圧 x デューティ)」
+  // のいちばん小さいもの。電池の電圧は電流で下がるので、上限は電池の式と合わせて解く (式で解くので、くり返しはない)
   function drive(fWant, v, usedAh, bat, p, capA) {
     const rw = p.tireDiameterM / 2;
     const w = Math.max(v / rw * p.gearRatio, 1e-3);          // モーターの角速度
-    const ocv = bat.ocv(usedAh), vCut = p.cutoffCellV * p.series;
+    const ocv = bat.ocv(usedAh), vCut = p.cutoffCellV * p.series, R = bat.R, eta = p.ctrlEff;
     const toTorque = rw / (p.gearRatio * p.chainEff);
-    const ibCap = Math.min(capA, Math.max(0, (ocv - vCut) / bat.R));
+    const ibCap = Math.min(capA, Math.max(0, (ocv - vCut) / R));
     let best = { force: 0, ib: 0, vb: ocv, im: 0, k: 1 };
-    const steps = 6;
-    for (let s = 0; s <= steps; s++) {
-      const k = 1 - (1 - p.fieldMin) * s / steps;
-      const ke = MOTOR.ke * k, rc = MOTOR.rCopper * (1 + p.fieldLoss * (1 - k)), iF = MOTOR.iFric / k;
-      let im = Math.min(fWant * toTorque / ke + iF, p.motorMaxA), ib = 0, vb = ocv;
-      for (let it = 0; it < 4; it++) {
-        // 全開 (デューティ上限) で流せる電流: 逆起電力 + 内部の電圧降下 ≦ 電池の電圧
-        const imFull = (vb * p.maxDuty - ke * w) / MOTOR.rDroop;
-        im = Math.max(0, Math.min(im, imFull));
-        ib = (ke * w * im + rc * im * im) / (vb * p.ctrlEff);
-        if (ib > ibCap) {
-          // 電池の電流が ibCap になるモーター電流 (rc·i^2 + ke·w·i = ibCap·vb·ctrlEff を解く)
-          const c = ibCap * vb * p.ctrlEff;
-          im = (-ke * w + Math.sqrt(ke * ke * w * w + 4 * rc * c)) / (2 * rc);
-          ib = ibCap;
-        }
-        vb = ocv - ib * bat.R;
-      }
+    const n = Math.max(1, Math.round(p.fieldSteps));
+    for (let s = 0; s < n; s++) {
+      const k = n === 1 ? 1 : 1 - (1 - p.fieldMin) * s / (n - 1);
+      // 無負荷の損失 (おもに鉄損) は界磁が弱いほど小さい: 引きずりのトルクも k 倍 (摩擦の電流は変わらない。見積もり)
+      const ke = MOTOR.ke * k, rc = MOTOR.rCopper * (1 + p.fieldLoss * (1 - k)), iF = MOTOR.iFric;
+      const e = ke * w, d = p.maxDuty, r = MOTOR.rDroop;
+      const imWant = Math.min(fWant * toTorque / ke + iF, p.motorMaxA);
+      // 電池の電流の上限: rc·i^2 + e·i = ibCap·(ocv - R·ibCap)·eta
+      const c = ibCap * (ocv - R * ibCap) * eta;
+      const imCur = (-e + Math.sqrt(e * e + 4 * rc * c)) / (2 * rc);
+      // 電圧の上限: i = (d·V - e) / r と、電池 V·(ocv - V)/R·eta = e·i + rc·i^2 を合わせた V の 2 次式 (大きい方の解)
+      const qa = -eta / R - rc * d * d / (r * r);
+      const qb = eta * ocv / R - e * d / r + 2 * rc * d * e / (r * r);
+      const qc = e * e / r - rc * e * e / (r * r);
+      const disc = qb * qb - 4 * qa * qc;
+      const imVolt = disc < 0 ? 0 : (d * ((-qb - Math.sqrt(disc)) / (2 * qa)) - e) / r;
+      const im = Math.max(0, Math.min(imWant, imCur, imVolt));
+      const pw = e * im + rc * im * im;
+      const ib = (ocv - Math.sqrt(Math.max(0, ocv * ocv - 4 * R * pw / eta))) / (2 * R);
+      const vb = ocv - ib * R;
       const force = im > iF ? ke * (im - iF) / toTorque : 0;
       if (force > best.force + 1e-6) best = { force, ib, vb, im, k };
       if (force >= fWant - 1e-6) break;          // 欲しい力が出るなら、界磁は弱めない (効率がよい)
