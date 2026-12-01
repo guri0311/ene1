@@ -219,6 +219,12 @@ float lastKnownTotalmAh = 0;
 // INA228 が走行中に設定を失った (電源瞬断など) ときに、それまでの積算を引き継ぐための値。
 // 積算そのものは INA228 の CHARGE レジスタだけで行い、ソフトでは足し込まない
 float    chargeOffsetmAh = 0;
+// 電池を 24V (20 本直列 x 2 並列) と 48V (40 本直列) で切り替えて走るとき、48V では電池 1 本に流れる電流が
+// 24V の 2 倍になる。積算 mAh をいつも「24V の組み方に直した値」(電池の残りの目安) にするため、
+// 電圧が PACK48_MIN_V より高い間は CHARGE レジスタの増え方を 2 倍にして数える (切り替わったら
+// chargeOffsetmAh を直して、積算が途切れないようにする)。24V だけで走るときは何も変わらない
+constexpr float PACK48_MIN_V = 32.0f;
+uint8_t  chargeScale     = 1;      // 1 = 24V、2 = 48V (CHARGE の増え方に掛ける)
 uint8_t  inaRecoverCount = 0;      // INA228 を再設定した回数 (LCD 4 行目に表示)
 
 // 速さと距離 (speedUpdate で更新する)
@@ -244,10 +250,11 @@ struct Persist {
   float    chargeOffsetmAh;
   float    totalmAh;        // 最後に正しく読めた積算 (INA228 が設定を失っていたときに引き継ぐ)
   float    distM;           // 走った距離 [m]
+  uint32_t chargeScale;     // CHARGE の増え方に掛けている数 (1 = 24V、2 = 48V)
   uint32_t check;
 };
 Persist persist __attribute__((section(".noinit")));
-constexpr uint32_t PERSIST_MAGIC = 0xE1E1C0DEUL;
+constexpr uint32_t PERSIST_MAGIC = 0xE1E1C0DFUL;  // chargeScale を足したので 0xE1E1C0DE から変えた
 
 // EEPROM に保存する 1 回分 (下の「電源を切っても消えない保存」の節)。
 // Arduino IDE が関数の宣言を先頭に自動で足すので、型はここで定義しておく
@@ -472,7 +479,14 @@ bool inaMeasure(Measurement &m) {
   uint64_t qu = ((uint64_t)q[0] << 32) | ((uint32_t)q[1] << 24) |
                 ((uint32_t)q[2] << 16) | ((uint32_t)q[3] << 8) | q[4];
   int64_t qraw = (qu & 0x8000000000ULL) ? (int64_t)qu - 0x10000000000LL : (int64_t)qu;
-  m.chargemAh = (float)qraw * CHARGE_LSB_MAH + chargeOffsetmAh;
+  float rawmAh = (float)qraw * CHARGE_LSB_MAH;
+  uint8_t scale = m.voltage > PACK48_MIN_V ? 2 : 1;
+  if (scale != chargeScale) {
+    // 組み方が変わった: いままでの積算をそのまま続けるようにオフセットを直す
+    chargeOffsetmAh += rawmAh * chargeScale - rawmAh * scale;
+    chargeScale = scale;
+  }
+  m.chargemAh = rawmAh * chargeScale + chargeOffsetmAh;
   lastKnownTotalmAh = m.chargemAh;
   return m.ok = true;
 }
@@ -558,7 +572,7 @@ uint32_t persistCheckValue(const Persist &p) {
   memcpy(&qoff, &p.chargeOffsetmAh, sizeof(qoff));
   memcpy(&qtot, &p.totalmAh, sizeof(qtot));
   memcpy(&dist, &p.distM, sizeof(dist));
-  return p.magic ^ p.elapsedMs ^ qoff ^ (qtot * 3UL) ^ (dist * 5UL) ^ 0x5A5AA5A5UL;
+  return p.magic ^ p.elapsedMs ^ qoff ^ (qtot * 3UL) ^ (dist * 5UL) ^ (p.chargeScale * 7UL) ^ 0x5A5AA5A5UL;
 }
 
 void persistSave(uint32_t now) {
@@ -567,6 +581,7 @@ void persistSave(uint32_t now) {
   persist.chargeOffsetmAh = chargeOffsetmAh;
   persist.totalmAh = lastKnownTotalmAh;
   persist.distM = distanceNowM();
+  persist.chargeScale = chargeScale;
   persist.check = persistCheckValue(persist);
 }
 
@@ -959,7 +974,7 @@ void setup() {
   // 電源が全部落ちたあとなら EEPROM に残っている
   SavedRecord saved;
   bool eeOk = eeLoad(saved);
-  bool warmOk = persistValid();
+  bool warmOk = persistValid() && (persist.chargeScale == 1 || persist.chargeScale == 2);
   float knownTotal = warmOk ? persist.totalmAh : eeOk ? saved.totalmAh : 0;
   uint32_t knownElapsedMs = warmOk ? persist.elapsedMs : eeOk ? saved.elapsedMs : 0;
   float knownDistM = warmOk ? persist.distM : eeOk ? saved.distM : 0;
@@ -973,6 +988,7 @@ void setup() {
     // INA228 の設定が残っている = INA228 は電源が切れておらず Nano だけがリセットされた。
     // INA228 の CHARGE はそのまま続いているので、オフセットだけ戻す
     chargeOffsetmAh = warmOk ? persist.chargeOffsetmAh : 0;
+    chargeScale = warmOk ? (uint8_t)persist.chargeScale : 1;
     if (!warmOk) { resumeElapsedMs = 0; resumeDistM = 0; }  // 時間と距離は 0 から (積算は INA228 が続けている)
     resumed = true;
     lcdLineP(1, F("RESUMED (mAh KEPT)"));
@@ -986,6 +1002,7 @@ void setup() {
   } else {
     // INA228 が応答しない。止まらずに loop で探し続け、つながったら続きから数える
     chargeOffsetmAh = warmOk ? persist.chargeOffsetmAh : knownTotal;
+    chargeScale = warmOk ? (uint8_t)persist.chargeScale : 1;
     char line[LCD_COLS + 1];
     lcdLineP(0, F("INA228 NOT FOUND"));
     snprintf_P(line, sizeof(line), PSTR("ID=%04X RETRYING"), id);

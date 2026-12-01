@@ -11,10 +11,12 @@
  *   カーブの位置と半径は図の破線の範囲。曲がれる速さは √(横のグリップ x g x 半径) とする。
  *
  * 車: チームの車 (総重量 70kg ドライバー込み、CFRP のモノコックとカウル、IRC EC-R 14 インチ 4.9bar、
- *   モーター M1048 24V 仕様 (自動進角・可変界磁付き)、スプロケット 25T → 60T)。モーターはメーカーの
- *   特性図 (24V、電流ごとの回転数と効率) に合わせたモデル。可変界磁はドライバーが 5 段で切り替え
- *   (5 段目は無負荷 約 110km/h。チームの見立て)、ここではいちばん良い段にすぐ切り替える (間の段と損失は見積もり)。空気抵抗と転がり抵抗は実測がないので見積もり (DEFAULTS)。
+ *   モーター M1048 24V 仕様 (自動進角・可変界磁付き)、スプロケット 20T → 60T)。モーターはメーカーの
+ *   特性図 (24V、電流ごとの回転数と効率) に合わせたモデル。可変界磁はドライバーが 0 段 (弱めない) 〜 6 段の
+ *   7 段で切り替え、段ごとの強さはチームの実験 (FIELD_TEST、無負荷で空転させた速さ) から出した。ここでは
+ *   いちばん良い段にすぐ切り替える (弱めたときの損失は見積もり)。空気抵抗と転がり抵抗は実測がないので見積もり (DEFAULTS)。
  * 電池: 単 3 を 20 本直列 x 2 並列 (公称 24V)、1 本 20mΩ。サーキットブレーカー 10A (熱動式)。
+ *   40 本直列 (公称 48V、ブレーカー 5A) は PRESETS['48v'] (cli.mjs の --preset 48v)。
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -126,8 +128,30 @@
     return { rpm: w * 60 / (2 * Math.PI), eff: motorOut(i, w) / (MOTOR.vRef * i) };
   }
 
+  // ---------------------------------------------------------------------------
+  //  可変界磁の実験 (チーム、2026-12-01)
+  //   スプロケット 20T → 60T、後輪を浮かせて空転させ (無負荷)、アクセル (ポテンショメータ) 100% で、界磁の段ごとに
+  //   電池の電圧と速さを読んだ。段は 0 (弱めない) 〜 6 の 7 段。[電池の電圧 V, 速さ km/h]
+  //   走る前の電池の電圧は 24V で 28.6V、48V で 58V
+  const FIELD_TEST = {
+    gearRatio: 60 / 20,
+    tireDiameterM: 0.348,  // 速さはこの外径 (IRC EC-R 14 インチ) で出したとする (チーム: サイコンを IRC EC-R 14 インチに合わせて測った)
+    v24: [[27.05, 47.5], [26.96, 49.9], [26.91, 51.2], [26.86, 53.2], [26.81, 54.3], [26.73, 57.7], [26.63, 63.3]],
+    v48: [[53.08, 95.4], [52.78, 96.8], [52.44, 100.1], [52.17, 103.2], [51.67, 108.8], [50.89, 116.3], [49.30, 128.4]],
+  };
+  const MAX_DUTY = 0.98;   // コントローラーが出せる電圧の割合 (見積もり。DEFAULTS.maxDuty)
+  // 段ごとの界磁 k (特性図の界磁 = 1 に対する割合)。このモデルで無負荷・全開のとき
+  // (逆起電力 = 電池の電圧 x デューティ - 内部の電圧降下 x 摩擦の電流) に、実験と同じ速さになる k を出す
+  const fieldFromTest = (rows) => rows.map(([volt, kmh]) => {
+    const w = kmh / 3.6 / (FIELD_TEST.tireDiameterM / 2) * FIELD_TEST.gearRatio;   // モーターの角速度 [rad/s]
+    return +((MAX_DUTY * volt - MOTOR.rDroop * MOTOR.iFric) / (MOTOR.ke * w)).toFixed(4);
+  });
+  // 24V: 0.9033 0.8570 0.8337 0.8008 0.7831 0.7348 0.6673 (0 段でも特性図より約 11% 速く回る。6 段で 0 段の約 1.35 倍)
+  // 48V: 0.8834 0.8657 0.8317 0.8026 0.7540 0.6947 0.6096 (6 段で 0 段の約 1.45 倍。24V と少し違う)
+  const FIELD = { v24: fieldFromTest(FIELD_TEST.v24), v48: fieldFromTest(FIELD_TEST.v48) };
+
   // ニッケル水素電池 1 本の開放電圧 [V] (放電した割合 → 電圧)。エネループの放電特性の形に合わせた近似。
-  // 容量を超えて使うと電圧が急に落ちる (1.0 より先)
+  // 最初の点 (満充電) は DEFAULTS.fullCellV で置き換える。容量を超えて使うと電圧が急に落ちる (1.0 より先)
   const OCV = [[0, 1.36], [0.05, 1.30], [0.2, 1.27], [0.5, 1.24], [0.8, 1.20], [0.9, 1.16], [0.95, 1.10], [1, 1.0], [1.04, 0.8], [1.08, 0.5]];
 
   const DEFAULTS = {
@@ -138,16 +162,16 @@
     airDensity: 1.2,       // [kg/m^3]
     latG: 0.7,             // カーブで出せる横の加速度 [g]
     tireDiameterM: 0.348,  // IRC EC-R 14 インチの外径 (チーム。14x1.75 = ETRTO 47-254 として 254 + 2 x 47 = 348mm。太さは見積もり)
-    gearRatio: 60 / 25,    // ドリブン 60T / ドライブ 25T
+    gearRatio: 60 / 20,    // ドリブン 60T / ドライブ 20T (チーム、2026-12-01。前は 25T)
     chainEff: 0.97,        // チェーンの効率
     ctrlEff: 0.97,         // モーターコントローラーの効率
     motorMaxA: 30,         // コントローラーがモーターに流す電流の上限 [A] (発進の力を決める)
-    maxDuty: 0.98,         // コントローラーが出せる電圧の割合
-    // 可変界磁はドライバーが切り替える (チーム)。段は fieldSteps 個で、1 段目は特性図のまま、いちばん上の段が fieldMin。
-    // 5 段目は無負荷で約 110km/h (チームの見立て。24V・60T・外径 0.348m で界磁そのままの無負荷は 48.7km/h なので
-    // 48.7 ÷ 110 ≒ 0.442)。間の段は等しく分ける (見積もり)。シミュレーションは、いちばん良い段にすぐ切り替える運転
-    fieldMin: 0.442,       // いちばん弱めた段の界磁 (特性図の界磁に対する割合。0.442 なら回転数は約 2.26 倍まで)
-    fieldSteps: 5,         // 界磁の段の数 (チーム)
+    maxDuty: MAX_DUTY,     // コントローラーが出せる電圧の割合
+    // 可変界磁はドライバーが 0 段 (弱めない) 〜 6 段の 7 段で切り替える (チーム)。段ごとの界磁は 24V での実験
+    // (FIELD_TEST、2026-12-01) から出した値 (特性図の界磁に対する割合)。6 段目で回転数は 0 段の約 1.35 倍まで。
+    // シミュレーションは、いちばん良い段にすぐ切り替える運転
+    fieldRatios: FIELD.v24,
+    fieldSteps: 7,         // fieldRatios の段のうち、0 段から何段まで使うか (1 なら界磁を弱めない)
     fieldLoss: 0,          // 界磁を弱めたときに増える銅損の割合 (弱めた分 x この値だけ増える)。根拠がないので 0 (2026-11-30 に 2.0 から変えた)
     // 惰性のとき (電流 0) もモーターがチェーンで回されると、鉄損と軸受けの摩擦がブレーキになる。
     // 特性図の無負荷の損失 (24V・1780rpm で約 10W) から、モーター軸で約 0.054N·m の引きずりとする。
@@ -155,6 +179,7 @@
     motorDragWhenCoasting: true,
     // 電池 (充電式単 3 x 40 本 = 20 本直列 x 2 並列、公称 24V)
     series: 20, parallel: 2,
+    fullCellV: 1.43,       // 満充電で走る前の 1 本の電圧 [V] (チーム: 24V の初期電圧 28.6V ÷ 20 本)。OCV の表の最初の点
     cellMah: 1900,         // 1 本の容量 [mAh] (エネループ スタンダードの最小容量)
     cellOhm: 0.020,        // 1 本の内部抵抗 [Ω] (20 本直列 x 2 並列で組電池は 0.2Ω)
     cutoffCellV: 0.95,     // これより電圧が下がるとコントローラーが電流を絞る [V/本]
@@ -166,6 +191,13 @@
     breakerHeatS: 26.4,    // = ((12/10)^2 - 1) x 60 秒
     breakerCoolS: 30,      // 定格以下で冷えて元に戻るまでの時間の目安
     breakerResetS: 60,     // 切れたら止まって、冷えてから入れ直すまでの時間 [s]
+    // 走りながら電池の組み方を 24V (20 本直列 x 2 並列) と 48V (40 本直列) で切り替える (直並列の切り替え)。
+    // null なら切り替えない。数字なら、速さがこれ [km/h] を超えたら 48V にし、switch48Down [km/h] を下回ったら 24V に戻す。
+    // 'best' なら、24V で欲しい力が出ないときだけ 48V にする (切り替えがとても多い。比べる用)。
+    // 24V の組み方 (既定) から使う。ブレーカーは 12V のモジュール (10 本直列) ごとに付け (規則書 第15条のセレクター式の例)、
+    // 電池 1 本に流れる電流の上限はどちらの組み方でも同じ (24V で 10A = 48V で 5A)。48V のときの界磁の段は 48V の実験の値
+    switch48: null,
+    switch48Down: 35,
     // 上りだけ電流を増やす走り方: 勾配が boostGrade より急な上りで、ブレーカーの熱が boostHeatMax (0〜1) より
     // 少ない間だけ、電池の電流を boostA まで流す (null なら増やさない)
     boostA: null,
@@ -191,6 +223,14 @@
     flyingStartKmh: 0,     // スタートラインを通るときの速さ (0 = 止まった状態から)
     waitS: 120,            // アタックの間の待ち時間 (電流 0) [s]。実際より短くしている
     dt: 0.05,              // 計算と記録の刻み [s] (電力計の記録間隔と同じ)
+  };
+
+  // 電池の組み方 (cli.mjs の --preset)。'48v' は 40 本直列 x 1 並列 (公称 48V): ブレーカーは規則書 第15条の例の図と
+  // 同じ 5A (24V の 10A と同じ 240W、電池 1 本に流れる電流も同じ)、満充電の電圧は 58V ÷ 40 本 (チーム)、
+  // 界磁の段は 48V での実験の値。ブレーカーの切れ方は定格に対する割合で同じとした (6A で約 1 分。見積もり)
+  const PRESETS = {
+    '24v': {},
+    '48v': { series: 40, parallel: 1, maxCurrentA: 5, breakerA: 5, fullCellV: 1.45, fieldRatios: FIELD.v48 },
   };
 
   function interp(table, x) {
@@ -241,11 +281,25 @@
   function battery(p) {
     const capAh = p.cellMah * p.parallel / 1000;
     const R = p.cellOhm * p.series / p.parallel;
-    return { capAh, R, ocv: (usedAh) => p.series * interp(OCV, Math.min(1.08, usedAh / capAh)) };
+    const table = [[0, p.fullCellV]].concat(OCV.slice(1));
+    return { capAh, R, ocv: (usedAh) => p.series * interp(table, Math.min(1.08, usedAh / capAh)) };
+  }
+
+  // 使う界磁の段 (0 段から fieldSteps 段ぶん)
+  const fieldList = (p) => p.fieldRatios.slice(0, Math.max(1, Math.round(p.fieldSteps)));
+
+  // 電池の組み方 (切り替えるときは 24V と 48V の 2 つ)。電池は同じ 40 本なので、使った量は「24V の組み方に直した Ah」で数え、
+  // 組み方 m では Ah・電流の上限・ブレーカーにかかる電流を 並列の数 の比で読み替える
+  function packModes(p) {
+    const base = { name: `${Math.round(p.series * 1.2)}V`, p, bat: battery(p) };
+    if (p.switch48 === null || p.switch48 === undefined) return [base];
+    if (p.series !== 20 || p.parallel !== 2) throw new Error('switch48 は 24V (20 本直列 x 2 並列) の組み方から使う');
+    const p48 = Object.assign({}, p, { series: 40, parallel: 1, fieldRatios: PRESETS['48v'].fieldRatios });
+    return [base, { name: '48V', p: p48, bat: battery(p48) }];
   }
 
   // 駆動: 欲しいタイヤの力 fWant [N]、速さ v [m/s] のとき、実際の力・電池の電流・モーター電流を求める。
-  // 界磁の段 k (1 = 特性図のまま) は、いちばん大きな力が出るものを選ぶ (ドライバーがすぐに切り替える)。
+  // 界磁の段 k (特性図の界磁 = 1 に対する割合) は、いちばん大きな力が出るものを選ぶ (ドライバーがすぐに切り替える)。
   // 欲しい力が出るなら、いちばん強い界磁 (効率がよい) のままにする。
   // モーター電流は「欲しい電流」「電池の電流の上限」「電圧の上限 (逆起電力 + 内部の電圧降下 ≦ 電池の電圧 x デューティ)」
   // のいちばん小さいもの。電池の電圧は電流で下がるので、上限は電池の式と合わせて解く (式で解くので、くり返しはない)
@@ -255,12 +309,12 @@
     const ocv = bat.ocv(usedAh), vCut = p.cutoffCellV * p.series, R = bat.R, eta = p.ctrlEff;
     const toTorque = rw / (p.gearRatio * p.chainEff);
     const ibCap = Math.min(capA, Math.max(0, (ocv - vCut) / R));
-    let best = { force: 0, ib: 0, vb: ocv, im: 0, k: 1 };
-    const n = Math.max(1, Math.round(p.fieldSteps));
-    for (let s = 0; s < n; s++) {
-      const k = n === 1 ? 1 : 1 - (1 - p.fieldMin) * s / (n - 1);
+    const ks = fieldList(p);
+    let best = { force: 0, ib: 0, vb: ocv, im: 0, k: ks[0], step: 0 };
+    for (let s = 0; s < ks.length; s++) {
+      const k = ks[s];
       // 無負荷の損失 (おもに鉄損) は界磁が弱いほど小さい: 引きずりのトルクも k 倍 (摩擦の電流は変わらない。見積もり)
-      const ke = MOTOR.ke * k, rc = MOTOR.rCopper * (1 + p.fieldLoss * (1 - k)), iF = MOTOR.iFric;
+      const ke = MOTOR.ke * k, rc = MOTOR.rCopper * (1 + p.fieldLoss * (1 - k / ks[0])), iF = MOTOR.iFric;
       const e = ke * w, d = p.maxDuty, r = MOTOR.rDroop;
       const imWant = Math.min(fWant * toTorque / ke + iF, p.motorMaxA);
       // 電池の電流の上限: rc·i^2 + e·i = ibCap·(ocv - R·ibCap)·eta
@@ -277,7 +331,7 @@
       const ib = (ocv - Math.sqrt(Math.max(0, ocv * ocv - 4 * R * pw / eta))) / (2 * R);
       const vb = ocv - ib * R;
       const force = im > iF ? ke * (im - iF) / toTorque : 0;
-      if (force > best.force + 1e-6) best = { force, ib, vb, im, k };
+      if (force > best.force + 1e-6) best = { force, ib, vb, im, k, step: s };
       if (force >= fWant - 1e-6) break;          // 欲しい力が出るなら、界磁は弱めない (効率がよい)
     }
     return best;
@@ -287,16 +341,25 @@
   function simulate(params) {
     const p = Object.assign({}, DEFAULTS, params || {});
     const bat = battery(p);
-    const rec = { t: [], d: [], v: [], elev: [], i: [], volt: [], q: [], sector: [], section: [], heat: [], im: [], field: [], attack: [], phase: [] };
+    const modes = packModes(p), P0 = p.parallel;
+    let mode = modes[0];                                  // いまの組み方
+    const switches = [];                                  // 切り替えた場所
+    let time48 = 0, driveS = 0;
+    const rec = { t: [], d: [], v: [], elev: [], i: [], volt: [], q: [], sector: [], section: [], heat: [], im: [], field: [], step: [], pack: [], attack: [], phase: [] };
     let curAttack = 1, phase = '走行';
     const attacks = [], events = [], brakeBySection = {};
     const loss = { aero: 0, roll: 0, brake: 0, battery: 0, motor: 0, chain: 0, ctrl: 0, climb: 0 };
+    // usedAh は 24V の組み方に直した使った量 (電池の残りを決める)。電力計も 48V (32V より上) の間は 2 倍で数えるので、
+    // CSV の積算 (charge_mAh) もこの値
     let t = 0, usedAh = 0, dnf = null, heat = 0, tripped = false, trips = 0;
+    const ocvNow = () => mode.bat.ocv(usedAh * mode.p.parallel / P0);
     const dt = p.dt;
-    const record = (dAbs, v, i, volt, im, k) => {
+    // k・step は界磁と段 (電流を流していないときは null)
+    const record = (dAbs, v, i, volt, im, k, step) => {
       rec.t.push(+t.toFixed(3)); rec.d.push(dAbs); rec.v.push(v); rec.elev.push(elevationAt(dAbs));
       rec.i.push(i); rec.volt.push(volt); rec.q.push(usedAh * 1000); rec.sector.push(sectorAt(dAbs)); rec.section.push(sectionAt(dAbs));
-      rec.heat.push(heat / p.breakerHeatS); rec.im.push(im); rec.field.push(k === undefined ? 1 : k); rec.attack.push(curAttack); rec.phase.push(phase);
+      rec.heat.push(heat / p.breakerHeatS); rec.im.push(im); rec.field.push(k === undefined ? null : k); rec.step.push(step === undefined ? null : step);
+      rec.pack.push(Math.round(mode.p.series * 1.2)); rec.attack.push(curAttack); rec.phase.push(phase);
     };
     const breakerStep = (i) => {
       const x = (i / p.breakerA) ** 2 - 1;
@@ -304,7 +367,7 @@
       if (heat >= p.breakerHeatS) { tripped = true; heat = p.breakerHeatS; }
     };
     const idle = (seconds, dAbs) => {
-      for (let s = 0; s < seconds; s += dt) { t += dt; breakerStep(0); record(dAbs, 0, 0, bat.ocv(usedAh), 0); }
+      for (let s = 0; s < seconds; s += dt) { t += dt; breakerStep(0); record(dAbs, 0, 0, ocvNow(), 0); }
     };
 
     for (let a = 0; a < p.attacks && !dnf; a++) {
@@ -326,7 +389,7 @@
           if (v < 0.05) {
             events.push({ t, attack: a + 1, d, section: sectionAt(d), kind: 'reset' });
             phase = 'ブレーカー復帰待ち';
-            for (let s = 0; s < p.breakerResetS; s += dt) { t += dt; heat = Math.max(0, heat - p.breakerHeatS / p.breakerCoolS * dt); record(a * LAP_M + d, 0, 0, bat.ocv(usedAh), 0); }
+            for (let s = 0; s < p.breakerResetS; s += dt) { t += dt; heat = Math.max(0, heat - p.breakerHeatS / p.breakerCoolS * dt); record(a * LAP_M + d, 0, 0, ocvNow(), 0); }
             phase = '走行';
             tripped = false; heat = 0;
             continue;
@@ -346,15 +409,41 @@
         const boosting = p.boostA !== null && grade > p.boostGrade && heat < p.boostHeatMax * p.breakerHeatS;
         let capA = boosting ? Math.max(p.boostA, p.maxCurrentA) : p.maxCurrentA;
         if (p.downhillA !== null && grade < p.downhillGrade) capA = Math.min(capA, p.downhillA);
-        const dr = fWant > 0 ? drive(fWant, v, usedAh, bat, p, capA) : { force: 0, ib: 0, vb: bat.ocv(usedAh), im: 0, k: 1 };
+        // 組み方を決める (切り替えるとき)。数字のときは速さで、'best' のときは 24V で力が足りないときだけ 48V
+        let cands = [mode];
+        if (modes.length > 1) {
+          if (typeof p.switch48 === 'number') {
+            const kmh = v * 3.6;
+            if (mode === modes[0] && kmh > p.switch48) cands = [modes[1]];
+            else if (mode === modes[1] && kmh < p.switch48Down) cands = [modes[0]];
+          } else if (fWant > 0) cands = modes;              // 'best': 電流を流さない間は組み方を変えない
+        }
+        let dr = { force: 0, ib: 0, vb: ocvNow(), im: 0, k: null, step: null }, use = cands[0];
+        if (fWant > 0) {
+          let best = null;
+          for (const m of cands) {
+            const Pm = m.p.parallel;
+            const r = drive(fWant, v, usedAh * Pm / P0, m.bat, m.p, capA * Pm / P0);
+            if (!best || r.force > best.r.force + 1e-6) best = { r, m };
+            if (r.force >= fWant - 1e-6) break;          // 24V で足りるなら 24V のまま
+          }
+          dr = best.r; use = best.m;
+        }
+        if (use !== mode) {
+          switches.push({ t, attack: a + 1, d, section: sectionAt(d), kmh: v * 3.6, to: use.name });
+          mode = use;
+          if (fWant <= 0) dr.vb = ocvNow();
+        }
+        if (fWant > 0) { driveS += dt; if (mode !== modes[0]) time48 += dt; }
         let fMotor = Math.min(dr.force, fWant);
         // 電流を流していないときの、モーターの引きずり (惰性・ブレーキ中)
         if (dr.ib <= 0 && p.motorDragWhenCoasting && v > 0.05) {
           fMotor = -MOTOR.ke * MOTOR.iFric * p.gearRatio / (p.tireDiameterM / 2) / p.chainEff;
         }
         const i = dr.ib, volt = dr.vb;
+        const iBase = i * P0 / mode.p.parallel;          // 24V の組み方に直した電流 (電池 1 本に流れる電流 x 2)
         const wasTripped = tripped;
-        breakerStep(i);
+        breakerStep(iBase);
         if (tripped && !wasTripped) { trips++; events.push({ t, attack: a + 1, d, section: sectionAt(d), kind: 'trip', current: i }); }
         const acc = (fMotor - fRes - brake) / p.massKg;
         const vNew = Math.max(0, v + acc * dt);
@@ -362,7 +451,7 @@
         // エネルギーの行き先 [J]
         loss.aero += fAero * ds; loss.roll += fRoll * ds; loss.climb += fGrav * ds; loss.brake += brake * ds;
         if (brake > 0) { const sec = sectionAt(d); brakeBySection[sec] = (brakeBySection[sec] || 0) + brake * ds / 3600; }
-        loss.battery += i * i * bat.R * dt;
+        loss.battery += i * i * mode.bat.R * dt;
         const pBat = volt * i, pMotorIn = pBat * p.ctrlEff, pWheel = fMotor * (v + vNew) / 2;
         loss.ctrl += (pBat - pMotorIn) * dt;
         if (fMotor >= 0) {
@@ -373,7 +462,7 @@
         }
         const dPrev = d, tPrev = t, qPrev = usedAh;
         v = vNew; d += ds; t += dt;
-        usedAh += i * dt / 3600;
+        usedAh += iBase * dt / 3600;
         while (secIdx < SECTORS.length && d >= SECTORS[secIdx].to) {
           const sec = SECTORS[secIdx];
           const frac = d > dPrev ? (sec.to - dPrev) / (d - dPrev) : 1;
@@ -387,7 +476,7 @@
           secT0 = tCross; secQ0 = qCross; secIdx++;
         }
         peakA = Math.max(peakA, i); minV = Math.min(minV, volt);
-        record(a * LAP_M + d, v, i, volt, dr.im, dr.k);
+        record(a * LAP_M + d, v, i, volt, dr.im, dr.ib > 0 ? dr.k : null, dr.ib > 0 ? dr.step : null);
         stuck = v < 0.3 && !tripped ? stuck + dt : 0;
         if (stuck > 20) { dnf = { attack: a + 1, d, section: sectionAt(d), reason: '電池の電圧が下がり、上りで止まった' }; break; }
       }
@@ -398,7 +487,7 @@
       if (dnf) break;
       // ゴール後: ブレーキで止まって待つ
       phase = 'ゴール後';
-      while (v > 0) { v = Math.max(0, v - 1.5 * dt); d += v * dt; t += dt; breakerStep(0); record(a * LAP_M + Math.min(d, LAP_M + 200), v, 0, bat.ocv(usedAh), 0); }
+      while (v > 0) { v = Math.max(0, v - 1.5 * dt); d += v * dt; t += dt; breakerStep(0); record(a * LAP_M + Math.min(d, LAP_M + 200), v, 0, ocvNow(), 0); }
       phase = 'アタックの間';
       if (a < p.attacks - 1) idle(p.waitS, (a + 1) * LAP_M);
     }
@@ -406,6 +495,7 @@
     return {
       params: p, rec, attacks, dnf, events, trips, brakeBySection,
       usedMah: usedAh * 1000, capacityMah: bat.capAh * 1000,
+      switches, share48: driveS > 0 ? time48 / driveS : 0,
       totalLapS: attacks.reduce((s, x) => s + (x.finished ? x.lapS : 0), 0),
       energyWh: {
         aero: toWh(loss.aero), roll: toWh(loss.roll), brake: toWh(loss.brake), battery: toWh(loss.battery),
@@ -457,6 +547,7 @@
   function optimizeBoost(params, share) {
     share = share || 0.95;
     const base = Object.assign({}, params || {});
+    const sc = Object.assign({}, DEFAULTS, base).maxCurrentA / 10;   // 電流は 10A のときの値を定格に合わせて読み替える
     const ok = (r) => !r.dnf && r.trips === 0 && r.usedMah <= share * r.capacityMah;
     let best = null, tried = 0;
     const consider = (x) => {
@@ -467,24 +558,31 @@
     consider({});
     for (const boostA of [11, 12, 13, 14, 16, 18]) for (const boostGrade of [0.01, 0.02, 0.03, 0.045])
       for (const boostHeatMax of [0.6, 0.85]) for (const downhillA of [null, 8, 5])
-        consider({ boostA, boostGrade, boostHeatMax, downhillA });
+        consider({ boostA: boostA * sc, boostGrade, boostHeatMax, downhillA: downhillA === null ? null : downhillA * sc });
     const result = simulate(Object.assign({}, base, best.x));
     return { params: best.x, result, tried, ok: ok(result) };
   }
 
-  // ログビューア用: 走り方を比べる (全開・上りだけ増やす・控えめ・12A 全開)
+  // ログビューア用: 走り方を比べる (全開・上りだけ増やす・控えめ・定格の 1.2 倍で全開)。
+  // 増やす電流はブレーカーの定格の 1.2 倍 (10A なら 12A、48V の 5A なら 6A。どちらも約 1 分で切れる)
   function strategies(params, share) {
     share = share || 0.95;
     const base = Object.assign({}, params || {});
     const p = Object.assign({}, DEFAULTS, base);
     const cEco = findCruise(base, 0.8);
-    const boost = { cruiseKmh: 120, boostA: 12, boostGrade: 0.02, boostHeatMax: 0.85 };
+    const up = Math.round(p.breakerA * 1.2 * 10) / 10;
+    const boost = { cruiseKmh: 120, boostA: up, boostGrade: 0.02, boostHeatMax: 0.85 };
     const list = [
       { key: 'full', name: `${p.maxCurrentA}A 全開`, note: `電池から ${p.maxCurrentA}A まで、出せる限り`, params: { cruiseKmh: 120 } },
-      { key: 'boost', name: '上りだけ 12A', note: '勾配 2% より急な上りで、ブレーカーの熱が 85% になるまで 12A', params: boost },
+      { key: 'boost', name: `上りだけ ${up}A`, note: `勾配 2% より急な上りで、ブレーカーの熱が 85% になるまで ${up}A`, params: boost },
     ];
+    // 24V の組み方なら、走りながら 48V に切り替える走り方も比べる (全開。50km/h を超えたら 48V、35km/h を下回ったら 24V)
+    if (p.series === 20 && p.parallel === 2 && (p.switch48 === null || p.switch48 === undefined)) {
+      list.push({ key: 'switch', name: '24V・48V 切り替え', note: '全開。50km/h を超えたら 48V (40 本直列)、35km/h を下回ったら 24V に戻す',
+        params: { cruiseKmh: 120, switch48: 50, switch48Down: 35 } });
+    }
     if (cEco < 120) list.push({ key: 'eco', name: '控えめ', note: `容量の 80% を使う速さ (${cEco} km/h まで)`, params: { cruiseKmh: cEco } });
-    list.push({ key: 'over12', name: '12A 全開', note: `ずっと 12A (ブレーカー ${p.breakerA}A は 12A で約 1 分で切れる)`, params: { cruiseKmh: 120, maxCurrentA: 12 } });
+    list.push({ key: 'over12', name: `${up}A 全開`, note: `ずっと ${up}A (ブレーカー ${p.breakerA}A は ${up}A で約 1 分で切れる)`, params: { cruiseKmh: 120, maxCurrentA: up } });
     return list.map((st) => Object.assign(st, { result: simulate(Object.assign({}, base, st.params)) }));
   }
 
@@ -512,7 +610,7 @@
   function toDetailCsv(result) {
     const r = result.rec;
     const head = ['time_s', 'attack', 'phase', 'lap_distance_m', 'sector', 'section', 'elevation_m', 'grade_pct', 'speed_kmh',
-      'voltage_V', 'current_A', 'power_W', 'charge_mAh', 'motor_current_A', 'field_pct', 'breaker_heat_pct'];
+      'voltage_V', 'current_A', 'power_W', 'charge_mAh', 'motor_current_A', 'field_pct', 'field_step', 'pack_V', 'breaker_heat_pct'];
     const out = ['\ufeff' + head.join(',')];
     for (let k = 0; k < r.t.length; k++) {
       const lapD = Math.max(0, Math.min(r.d[k] - (r.attack[k] - 1) * LAP_M, LAP_M));
@@ -520,14 +618,15 @@
       out.push([
         r.t[k].toFixed(3), r.attack[k], r.phase[k], lapD.toFixed(1), running ? r.sector[k] : '', r.section[k], r.elev[k].toFixed(2),
         running ? (gradeAt(r.d[k]) * 100).toFixed(2) : '', (r.v[k] * 3.6).toFixed(2), r.volt[k].toFixed(3),
-        r.i[k].toFixed(3), (r.volt[k] * r.i[k]).toFixed(2), r.q[k].toFixed(2), r.im[k].toFixed(2), (r.field[k] * 100).toFixed(0), (r.heat[k] * 100).toFixed(1),
+        r.i[k].toFixed(3), (r.volt[k] * r.i[k]).toFixed(2), r.q[k].toFixed(2), r.im[k].toFixed(2),
+        r.field[k] === null ? '' : (r.field[k] * 100).toFixed(1), r.step[k] === null ? '' : r.step[k], r.pack[k], (r.heat[k] * 100).toFixed(1),
       ].join(','));
     }
     return out.join('\n') + '\n';
   }
 
   return {
-    LAP_M, ELEVATION, SECTIONS, SECTORS, CORNERS, MOTOR, DEFAULTS, elevationAt, gradeAt, sectionAt, sectorAt, speedLimit, cornerKmh,
+    LAP_M, ELEVATION, SECTIONS, SECTORS, CORNERS, MOTOR, FIELD_TEST, FIELD, DEFAULTS, PRESETS, elevationAt, gradeAt, sectionAt, sectorAt, speedLimit, cornerKmh,
     motorAt24V, simulate, findCruise, forLapTime, maxCdAFor, optimizeBoost, strategies, odometer, toCsv, toDetailCsv,
   };
 });

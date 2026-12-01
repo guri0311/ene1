@@ -603,5 +603,54 @@ expect_clean
 EOF
 
 echo
+boot pack48 cold <<'EOF'
+say "24. 24V と 48V の切り替え: 48V (32V より上) の間は電池 1 本に 2 倍流れるので、積算を 2 倍で数える"
+v 26
+setup
+i 10
+run 360000
+expect_charge 997 1003
+say "24a. 48V に切り替え: 5A を 6 分 → 24V に直して +1000mAh"
+v 50
+i 5
+run 360000
+expect_charge 1994 2006
+lcd
+expect_lcd 1 "Q:  2000mAh"
+expect_last_col LOG000.CSV 4 1990 2010
+say "24b. 24V に戻す: 10A を 3 分 → +500mAh (切り替えても積算は途切れない)"
+v 25
+i 10
+run 180000
+expect_charge 2490 2510
+say "24c. 48V で 36 秒 5A → +100mAh"
+v 52
+i 5
+run 36000
+expect_charge 2590 2610
+i 0
+run 1000
+EOF
+boot pack48 warm <<'EOF'
+say "24d. 48V のときに Nano だけリセット → 2 倍の数え方を引き継ぐ"
+v 52
+i 0
+setup
+expect_lcd 1 "RESUMED (mAh KEPT)"
+run 2000
+expect_charge 2590 2615
+i 5
+run 36000
+expect_charge 2690 2715
+EOF
+boot pack48c cold <<'EOF'
+say "24e. 32V ちょうどまでは 24V として数える"
+v 32
+setup
+i 10
+run 36000
+expect_charge 99 101
+EOF
+
 if [ "$FAILED" -eq 0 ]; then echo "ALL PASS"; else echo "FAILED: $FAILED boot(s)"; fi
 exit "$FAILED"

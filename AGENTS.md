@@ -56,7 +56,7 @@ CI で固定しているバージョン：arduino-cli 1.1.1、arduino:avr 1.8.8�
 ### ファームウェア（Ene1PowerMeter/Ene1PowerMeter.ino）
 
 - **いちばん大事な要件は「何が起きても、積算 mAh の記録と、いまの電流の表示だけは続ける」**。INA228・LCD・SD のどれが壊れても止まらない作りを崩さない（例：INA228 が読めなくても止まらず、最後の積算を `LAST Q` で出す。電源が切れても EEPROM から続きを数える）
-- Arduino Nano の RAM は 2KB。グローバル変数で 1,244 バイト使い、エミュレーターで測った空きの最小は 335 バイトしかない。文字列は `F()` に入れ、配列や `String` を増やさない。変えたら RAM の空き（シリアルの `# RAM min free`、エミュレーターのログ）を確かめる
+- Arduino Nano の RAM は 2KB。グローバル変数で 1,248 バイト使い、エミュレーターで測った空きの最小は 328 バイトしかない。文字列は `F()` に入れ、配列や `String` を増やさない。変えたら RAM の空き（シリアルの `# RAM min free`、エミュレーターのログ）を確かめる
 - Arduino IDE は関数のプロトタイプを自動で作るので、構造体の定義は、それを使うどの関数よりも上に置く（置かないと `'SavedRecord' was not declared` のようなエラーになる）
 - EEPROM の記録の形（20 バイト × 50 スロット、CRC16）を変えたら `EE_MAGIC` を変える（いまは 0xE1A2。0xE1A1 は距離の入る前の 16 バイトの形）
 - CSV の列を変えたら、`tools/log_viewer/logviewer-core.js` と `test/log_viewer` も合わせる。古い CSV（速さ・距離の列がないもの）も読めるままにする
