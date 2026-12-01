@@ -191,6 +191,13 @@
     breakerHeatS: 26.4,    // = ((12/10)^2 - 1) x 60 秒
     breakerCoolS: 30,      // 定格以下で冷えて元に戻るまでの時間の目安
     breakerResetS: 60,     // 切れたら止まって、冷えてから入れ直すまでの時間 [s]
+    // 走りながら電池の組み方を 24V (20 本直列 x 2 並列) と 48V (40 本直列) で切り替える (直並列の切り替え)。
+    // null なら切り替えない。数字なら、速さがこれ [km/h] を超えたら 48V にし、switch48Down [km/h] を下回ったら 24V に戻す。
+    // 'best' なら、24V で欲しい力が出ないときだけ 48V にする (切り替えがとても多い。比べる用)。
+    // 24V の組み方 (既定) から使う。ブレーカーは 12V のモジュール (10 本直列) ごとに付け (規則書 第15条のセレクター式の例)、
+    // 電池 1 本に流れる電流の上限はどちらの組み方でも同じ (24V で 10A = 48V で 5A)。48V のときの界磁の段は 48V の実験の値
+    switch48: null,
+    switch48Down: 35,
     // 上りだけ電流を増やす走り方: 勾配が boostGrade より急な上りで、ブレーカーの熱が boostHeatMax (0〜1) より
     // 少ない間だけ、電池の電流を boostA まで流す (null なら増やさない)
     boostA: null,
@@ -281,6 +288,16 @@
   // 使う界磁の段 (0 段から fieldSteps 段ぶん)
   const fieldList = (p) => p.fieldRatios.slice(0, Math.max(1, Math.round(p.fieldSteps)));
 
+  // 電池の組み方 (切り替えるときは 24V と 48V の 2 つ)。電池は同じ 40 本なので、使った量は「24V の組み方に直した Ah」で数え、
+  // 組み方 m では Ah・電流の上限・ブレーカーにかかる電流を 並列の数 の比で読み替える
+  function packModes(p) {
+    const base = { name: `${Math.round(p.series * 1.2)}V`, p, bat: battery(p) };
+    if (p.switch48 === null || p.switch48 === undefined) return [base];
+    if (p.series !== 20 || p.parallel !== 2) throw new Error('switch48 は 24V (20 本直列 x 2 並列) の組み方から使う');
+    const p48 = Object.assign({}, p, { series: 40, parallel: 1, fieldRatios: PRESETS['48v'].fieldRatios });
+    return [base, { name: '48V', p: p48, bat: battery(p48) }];
+  }
+
   // 駆動: 欲しいタイヤの力 fWant [N]、速さ v [m/s] のとき、実際の力・電池の電流・モーター電流を求める。
   // 界磁の段 k (特性図の界磁 = 1 に対する割合) は、いちばん大きな力が出るものを選ぶ (ドライバーがすぐに切り替える)。
   // 欲しい力が出るなら、いちばん強い界磁 (効率がよい) のままにする。
@@ -324,17 +341,25 @@
   function simulate(params) {
     const p = Object.assign({}, DEFAULTS, params || {});
     const bat = battery(p);
-    const rec = { t: [], d: [], v: [], elev: [], i: [], volt: [], q: [], sector: [], section: [], heat: [], im: [], field: [], step: [], attack: [], phase: [] };
+    const modes = packModes(p), P0 = p.parallel;
+    let mode = modes[0];                                  // いまの組み方
+    const switches = [];                                  // 切り替えた場所
+    let time48 = 0, driveS = 0;
+    const rec = { t: [], d: [], v: [], elev: [], i: [], volt: [], q: [], sector: [], section: [], heat: [], im: [], field: [], step: [], pack: [], attack: [], phase: [] };
     let curAttack = 1, phase = '走行';
     const attacks = [], events = [], brakeBySection = {};
     const loss = { aero: 0, roll: 0, brake: 0, battery: 0, motor: 0, chain: 0, ctrl: 0, climb: 0 };
-    let t = 0, usedAh = 0, dnf = null, heat = 0, tripped = false, trips = 0;
+    // usedAh は 24V の組み方に直した使った量 (電池の残りを決める)、meterAh は電力計が数える量 (電池から流れた電流の積算)。
+    // 切り替えなければ同じ
+    let t = 0, usedAh = 0, meterAh = 0, dnf = null, heat = 0, tripped = false, trips = 0;
+    const ocvNow = () => mode.bat.ocv(usedAh * mode.p.parallel / P0);
     const dt = p.dt;
     // k・step は界磁と段 (電流を流していないときは null)
     const record = (dAbs, v, i, volt, im, k, step) => {
       rec.t.push(+t.toFixed(3)); rec.d.push(dAbs); rec.v.push(v); rec.elev.push(elevationAt(dAbs));
-      rec.i.push(i); rec.volt.push(volt); rec.q.push(usedAh * 1000); rec.sector.push(sectorAt(dAbs)); rec.section.push(sectionAt(dAbs));
-      rec.heat.push(heat / p.breakerHeatS); rec.im.push(im); rec.field.push(k === undefined ? null : k); rec.step.push(step === undefined ? null : step); rec.attack.push(curAttack); rec.phase.push(phase);
+      rec.i.push(i); rec.volt.push(volt); rec.q.push(meterAh * 1000); rec.sector.push(sectorAt(dAbs)); rec.section.push(sectionAt(dAbs));
+      rec.heat.push(heat / p.breakerHeatS); rec.im.push(im); rec.field.push(k === undefined ? null : k); rec.step.push(step === undefined ? null : step);
+      rec.pack.push(Math.round(mode.p.series * 1.2)); rec.attack.push(curAttack); rec.phase.push(phase);
     };
     const breakerStep = (i) => {
       const x = (i / p.breakerA) ** 2 - 1;
@@ -342,7 +367,7 @@
       if (heat >= p.breakerHeatS) { tripped = true; heat = p.breakerHeatS; }
     };
     const idle = (seconds, dAbs) => {
-      for (let s = 0; s < seconds; s += dt) { t += dt; breakerStep(0); record(dAbs, 0, 0, bat.ocv(usedAh), 0); }
+      for (let s = 0; s < seconds; s += dt) { t += dt; breakerStep(0); record(dAbs, 0, 0, ocvNow(), 0); }
     };
 
     for (let a = 0; a < p.attacks && !dnf; a++) {
@@ -364,7 +389,7 @@
           if (v < 0.05) {
             events.push({ t, attack: a + 1, d, section: sectionAt(d), kind: 'reset' });
             phase = 'ブレーカー復帰待ち';
-            for (let s = 0; s < p.breakerResetS; s += dt) { t += dt; heat = Math.max(0, heat - p.breakerHeatS / p.breakerCoolS * dt); record(a * LAP_M + d, 0, 0, bat.ocv(usedAh), 0); }
+            for (let s = 0; s < p.breakerResetS; s += dt) { t += dt; heat = Math.max(0, heat - p.breakerHeatS / p.breakerCoolS * dt); record(a * LAP_M + d, 0, 0, ocvNow(), 0); }
             phase = '走行';
             tripped = false; heat = 0;
             continue;
@@ -384,15 +409,41 @@
         const boosting = p.boostA !== null && grade > p.boostGrade && heat < p.boostHeatMax * p.breakerHeatS;
         let capA = boosting ? Math.max(p.boostA, p.maxCurrentA) : p.maxCurrentA;
         if (p.downhillA !== null && grade < p.downhillGrade) capA = Math.min(capA, p.downhillA);
-        const dr = fWant > 0 ? drive(fWant, v, usedAh, bat, p, capA) : { force: 0, ib: 0, vb: bat.ocv(usedAh), im: 0, k: null, step: null };
+        // 組み方を決める (切り替えるとき)。数字のときは速さで、'best' のときは 24V で力が足りないときだけ 48V
+        let cands = [mode];
+        if (modes.length > 1) {
+          if (typeof p.switch48 === 'number') {
+            const kmh = v * 3.6;
+            if (mode === modes[0] && kmh > p.switch48) cands = [modes[1]];
+            else if (mode === modes[1] && kmh < p.switch48Down) cands = [modes[0]];
+          } else if (fWant > 0) cands = modes;              // 'best': 電流を流さない間は組み方を変えない
+        }
+        let dr = { force: 0, ib: 0, vb: ocvNow(), im: 0, k: null, step: null }, use = cands[0];
+        if (fWant > 0) {
+          let best = null;
+          for (const m of cands) {
+            const Pm = m.p.parallel;
+            const r = drive(fWant, v, usedAh * Pm / P0, m.bat, m.p, capA * Pm / P0);
+            if (!best || r.force > best.r.force + 1e-6) best = { r, m };
+            if (r.force >= fWant - 1e-6) break;          // 24V で足りるなら 24V のまま
+          }
+          dr = best.r; use = best.m;
+        }
+        if (use !== mode) {
+          switches.push({ t, attack: a + 1, d, section: sectionAt(d), kmh: v * 3.6, to: use.name });
+          mode = use;
+          if (fWant <= 0) dr.vb = ocvNow();
+        }
+        if (fWant > 0) { driveS += dt; if (mode !== modes[0]) time48 += dt; }
         let fMotor = Math.min(dr.force, fWant);
         // 電流を流していないときの、モーターの引きずり (惰性・ブレーキ中)
         if (dr.ib <= 0 && p.motorDragWhenCoasting && v > 0.05) {
           fMotor = -MOTOR.ke * MOTOR.iFric * p.gearRatio / (p.tireDiameterM / 2) / p.chainEff;
         }
         const i = dr.ib, volt = dr.vb;
+        const iBase = i * P0 / mode.p.parallel;          // 24V の組み方に直した電流 (電池 1 本に流れる電流 x 2)
         const wasTripped = tripped;
-        breakerStep(i);
+        breakerStep(iBase);
         if (tripped && !wasTripped) { trips++; events.push({ t, attack: a + 1, d, section: sectionAt(d), kind: 'trip', current: i }); }
         const acc = (fMotor - fRes - brake) / p.massKg;
         const vNew = Math.max(0, v + acc * dt);
@@ -400,7 +451,7 @@
         // エネルギーの行き先 [J]
         loss.aero += fAero * ds; loss.roll += fRoll * ds; loss.climb += fGrav * ds; loss.brake += brake * ds;
         if (brake > 0) { const sec = sectionAt(d); brakeBySection[sec] = (brakeBySection[sec] || 0) + brake * ds / 3600; }
-        loss.battery += i * i * bat.R * dt;
+        loss.battery += i * i * mode.bat.R * dt;
         const pBat = volt * i, pMotorIn = pBat * p.ctrlEff, pWheel = fMotor * (v + vNew) / 2;
         loss.ctrl += (pBat - pMotorIn) * dt;
         if (fMotor >= 0) {
@@ -411,7 +462,8 @@
         }
         const dPrev = d, tPrev = t, qPrev = usedAh;
         v = vNew; d += ds; t += dt;
-        usedAh += i * dt / 3600;
+        usedAh += iBase * dt / 3600;
+        meterAh += i * dt / 3600;
         while (secIdx < SECTORS.length && d >= SECTORS[secIdx].to) {
           const sec = SECTORS[secIdx];
           const frac = d > dPrev ? (sec.to - dPrev) / (d - dPrev) : 1;
@@ -436,14 +488,15 @@
       if (dnf) break;
       // ゴール後: ブレーキで止まって待つ
       phase = 'ゴール後';
-      while (v > 0) { v = Math.max(0, v - 1.5 * dt); d += v * dt; t += dt; breakerStep(0); record(a * LAP_M + Math.min(d, LAP_M + 200), v, 0, bat.ocv(usedAh), 0); }
+      while (v > 0) { v = Math.max(0, v - 1.5 * dt); d += v * dt; t += dt; breakerStep(0); record(a * LAP_M + Math.min(d, LAP_M + 200), v, 0, ocvNow(), 0); }
       phase = 'アタックの間';
       if (a < p.attacks - 1) idle(p.waitS, (a + 1) * LAP_M);
     }
     const toWh = (j) => j / 3600;
     return {
       params: p, rec, attacks, dnf, events, trips, brakeBySection,
-      usedMah: usedAh * 1000, capacityMah: bat.capAh * 1000,
+      usedMah: usedAh * 1000, capacityMah: bat.capAh * 1000, meterMah: meterAh * 1000,
+      switches, share48: driveS > 0 ? time48 / driveS : 0,
       totalLapS: attacks.reduce((s, x) => s + (x.finished ? x.lapS : 0), 0),
       energyWh: {
         aero: toWh(loss.aero), roll: toWh(loss.roll), brake: toWh(loss.brake), battery: toWh(loss.battery),
@@ -524,6 +577,11 @@
       { key: 'full', name: `${p.maxCurrentA}A 全開`, note: `電池から ${p.maxCurrentA}A まで、出せる限り`, params: { cruiseKmh: 120 } },
       { key: 'boost', name: `上りだけ ${up}A`, note: `勾配 2% より急な上りで、ブレーカーの熱が 85% になるまで ${up}A`, params: boost },
     ];
+    // 24V の組み方なら、走りながら 48V に切り替える走り方も比べる (全開。50km/h を超えたら 48V、35km/h を下回ったら 24V)
+    if (p.series === 20 && p.parallel === 2 && (p.switch48 === null || p.switch48 === undefined)) {
+      list.push({ key: 'switch', name: '24V・48V 切り替え', note: '全開。50km/h を超えたら 48V (40 本直列)、35km/h を下回ったら 24V に戻す',
+        params: { cruiseKmh: 120, switch48: 50, switch48Down: 35 } });
+    }
     if (cEco < 120) list.push({ key: 'eco', name: '控えめ', note: `容量の 80% を使う速さ (${cEco} km/h まで)`, params: { cruiseKmh: cEco } });
     list.push({ key: 'over12', name: `${up}A 全開`, note: `ずっと ${up}A (ブレーカー ${p.breakerA}A は ${up}A で約 1 分で切れる)`, params: { cruiseKmh: 120, maxCurrentA: up } });
     return list.map((st) => Object.assign(st, { result: simulate(Object.assign({}, base, st.params)) }));
@@ -553,7 +611,7 @@
   function toDetailCsv(result) {
     const r = result.rec;
     const head = ['time_s', 'attack', 'phase', 'lap_distance_m', 'sector', 'section', 'elevation_m', 'grade_pct', 'speed_kmh',
-      'voltage_V', 'current_A', 'power_W', 'charge_mAh', 'motor_current_A', 'field_pct', 'field_step', 'breaker_heat_pct'];
+      'voltage_V', 'current_A', 'power_W', 'charge_mAh', 'motor_current_A', 'field_pct', 'field_step', 'pack_V', 'breaker_heat_pct'];
     const out = ['\ufeff' + head.join(',')];
     for (let k = 0; k < r.t.length; k++) {
       const lapD = Math.max(0, Math.min(r.d[k] - (r.attack[k] - 1) * LAP_M, LAP_M));
@@ -562,7 +620,7 @@
         r.t[k].toFixed(3), r.attack[k], r.phase[k], lapD.toFixed(1), running ? r.sector[k] : '', r.section[k], r.elev[k].toFixed(2),
         running ? (gradeAt(r.d[k]) * 100).toFixed(2) : '', (r.v[k] * 3.6).toFixed(2), r.volt[k].toFixed(3),
         r.i[k].toFixed(3), (r.volt[k] * r.i[k]).toFixed(2), r.q[k].toFixed(2), r.im[k].toFixed(2),
-        r.field[k] === null ? '' : (r.field[k] * 100).toFixed(1), r.step[k] === null ? '' : r.step[k], (r.heat[k] * 100).toFixed(1),
+        r.field[k] === null ? '' : (r.field[k] * 100).toFixed(1), r.step[k] === null ? '' : r.step[k], r.pack[k], (r.heat[k] * 100).toFixed(1),
       ].join(','));
     }
     return out.join('\n') + '\n';
