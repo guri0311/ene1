@@ -4,6 +4,7 @@
 //                                                  実際のファームウェア (test/host_sim) に流し、
 //                                                  電力計が SD に書く CSV と LCD の表示を確かめる
 //   node tools/suzuka_sim/cli.mjs --set massKg=85 --set cdA=0.11   … 車の値を変える
+//   node tools/suzuka_sim/cli.mjs --preset 48v    … 電池を 40 本直列 (公称 48V、ブレーカー 5A) にする (PRESETS)
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -17,17 +18,22 @@ const REPO = path.resolve(HERE, '../..');
 const S = require(path.join(HERE, 'suzuka-sim.js'));
 
 const args = process.argv.slice(2);
-const opt = { out: path.join(HERE, 'out'), firmware: false, set: {} };
+const opt = { out: path.join(HERE, 'out'), firmware: false, preset: {}, set: {} };
 for (let k = 0; k < args.length; k++) {
   if (args[k] === '--out') opt.out = path.resolve(args[++k]);
   else if (args[k] === '--firmware') opt.firmware = true;
-  else if (args[k] === '--set') {
+  else if (args[k] === '--preset') {
+    const name = args[++k];
+    if (!(name in S.PRESETS)) { console.error(`知らない組み方: ${name} (使えるのは ${Object.keys(S.PRESETS).join(', ')})`); process.exit(2); }
+    Object.assign(opt.preset, S.PRESETS[name]);
+  } else if (args[k] === '--set') {
     const [key, val] = args[++k].split('=');
     if (!(key in S.DEFAULTS)) { console.error(`知らない値: ${key} (使えるのは ${Object.keys(S.DEFAULTS).join(', ')})`); process.exit(2); }
-    opt.set[key] = typeof S.DEFAULTS[key] === 'boolean' ? val === 'true' : Number(val);
+    const d = S.DEFAULTS[key];
+    opt.set[key] = typeof d === 'boolean' ? val === 'true' : Array.isArray(d) ? JSON.parse(val) : Number(val);
   } else { console.error(`知らない引数: ${args[k]}`); process.exit(2); }
 }
-const base = Object.assign({}, opt.set);
+const base = Object.assign({}, opt.preset, opt.set);
 const p0 = Object.assign({}, S.DEFAULTS, base);
 
 // ---------------------------------------------------------------------------
@@ -36,9 +42,11 @@ const SHARE = 0.95;   // 容量の 95% を使い切る目標 (残り 5% は個�
 const mmss = (s) => { const t = Math.round(s); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
 const mmss1 = (s) => { const t = Math.round(s * 10); const m = Math.floor(t / 600); const sec = (t % 600) / 10; return `${m}:${sec < 10 ? '0' : ''}${sec.toFixed(1)}`; };
 console.log('# 鈴鹿サーキット フルコース 5.807km × 3 回タイムアタックのシミュレーション\n');
-console.log(`車: ${p0.massKg}kg、Crr ${p0.crr}、CdA ${p0.cdA}m²、モーター ${S.MOTOR.name} (可変界磁 ${p0.fieldMin} まで)、ギア比 ${p0.gearRatio.toFixed(2)}、タイヤ外径 ${p0.tireDiameterM}m`);
-console.log(`電池: 単3 ${p0.series}直列×${p0.parallel}並列 (${p0.cellMah * p0.parallel}mAh、内部抵抗 ${p0.cellOhm * 1000}mΩ/本 → ${(p0.cellOhm * p0.series / p0.parallel).toFixed(2)}Ω)`);
-console.log(`ブレーカー: ${p0.breakerA}A (12A で約 ${Math.round(p0.breakerHeatS / 0.44)} 秒で切れる近似)、ブレーキはシケインだけ (${p0.chicaneKmh}km/h)、アタックの間の待ち ${p0.waitS} 秒\n`);
+const fieldUsed = p0.fieldRatios.slice(0, Math.max(1, Math.round(p0.fieldSteps)));
+console.log(`車: ${p0.massKg}kg、Crr ${p0.crr}、CdA ${p0.cdA}m²、モーター ${S.MOTOR.name}、ギア比 ${p0.gearRatio.toFixed(2)}、タイヤ外径 ${p0.tireDiameterM}m`);
+console.log(`可変界磁: ${fieldUsed.length} 段 (特性図の界磁に対する割合 ${fieldUsed.map((k) => k.toFixed(3)).join(' / ')})`);
+console.log(`電池: 単3 ${p0.series}直列×${p0.parallel}並列 (${p0.cellMah * p0.parallel}mAh、満充電 ${(p0.fullCellV * p0.series).toFixed(1)}V、内部抵抗 ${p0.cellOhm * 1000}mΩ/本 → ${(p0.cellOhm * p0.series / p0.parallel).toFixed(2)}Ω)`);
+console.log(`ブレーカー: ${p0.breakerA}A (${p0.breakerA * 1.2}A で約 ${Math.round(p0.breakerHeatS / 0.44)} 秒で切れる近似)、ブレーキはシケインだけ (${p0.chicaneKmh}km/h)、アタックの間の待ち ${p0.waitS} 秒\n`);
 console.log('| 走り方 | 平らな所の速さ | 1回目 | 2回目 | 3回目 | 合計 | 使った量 | 最大電流 | 最低電圧 | ブレーカー |');
 console.log('|---|---|---|---|---|---|---|---|---|---|');
 const results = S.strategies(base, SHARE).map((st) => ({ st, r: st.result }));
