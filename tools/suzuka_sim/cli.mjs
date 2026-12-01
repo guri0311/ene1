@@ -130,7 +130,7 @@ if (opt.firmware) {
   console.log(shown.join('\n'));
   const logs = fs.readdirSync(sd).filter((n) => /\.CSV$/i.test(n));
   const last = fs.readFileSync(path.join(sd, logs[logs.length - 1]), 'utf8').trim().split('\n').pop().split(',');
-  console.log(`\n電力計の記録: ${logs.join(', ')}、最後の行の積算 ${Number(last[4]).toFixed(1)} mAh (物理モデル ${r.meterMah.toFixed(1)} mAh)、` +
+  console.log(`\n電力計の記録: ${logs.join(', ')}、最後の行の積算 ${Number(last[4]).toFixed(1)} mAh (物理モデル ${r.usedMah.toFixed(1)} mAh)、` +
     `距離 ${(Number(last[6]) / 1000).toFixed(3)} km (物理モデルの速さを積分 ${(S.odometer(r.rec).at(-1) / 1000).toFixed(3)} km)`);
   console.log(`CSV: ${path.relative(process.cwd(), sd)}/`);
   fs.rmSync(work, { recursive: true, force: true });

@@ -349,15 +349,15 @@
     let curAttack = 1, phase = '走行';
     const attacks = [], events = [], brakeBySection = {};
     const loss = { aero: 0, roll: 0, brake: 0, battery: 0, motor: 0, chain: 0, ctrl: 0, climb: 0 };
-    // usedAh は 24V の組み方に直した使った量 (電池の残りを決める)、meterAh は電力計が数える量 (電池から流れた電流の積算)。
-    // 切り替えなければ同じ
-    let t = 0, usedAh = 0, meterAh = 0, dnf = null, heat = 0, tripped = false, trips = 0;
+    // usedAh は 24V の組み方に直した使った量 (電池の残りを決める)。電力計も 48V (32V より上) の間は 2 倍で数えるので、
+    // CSV の積算 (charge_mAh) もこの値
+    let t = 0, usedAh = 0, dnf = null, heat = 0, tripped = false, trips = 0;
     const ocvNow = () => mode.bat.ocv(usedAh * mode.p.parallel / P0);
     const dt = p.dt;
     // k・step は界磁と段 (電流を流していないときは null)
     const record = (dAbs, v, i, volt, im, k, step) => {
       rec.t.push(+t.toFixed(3)); rec.d.push(dAbs); rec.v.push(v); rec.elev.push(elevationAt(dAbs));
-      rec.i.push(i); rec.volt.push(volt); rec.q.push(meterAh * 1000); rec.sector.push(sectorAt(dAbs)); rec.section.push(sectionAt(dAbs));
+      rec.i.push(i); rec.volt.push(volt); rec.q.push(usedAh * 1000); rec.sector.push(sectorAt(dAbs)); rec.section.push(sectionAt(dAbs));
       rec.heat.push(heat / p.breakerHeatS); rec.im.push(im); rec.field.push(k === undefined ? null : k); rec.step.push(step === undefined ? null : step);
       rec.pack.push(Math.round(mode.p.series * 1.2)); rec.attack.push(curAttack); rec.phase.push(phase);
     };
@@ -463,7 +463,6 @@
         const dPrev = d, tPrev = t, qPrev = usedAh;
         v = vNew; d += ds; t += dt;
         usedAh += iBase * dt / 3600;
-        meterAh += i * dt / 3600;
         while (secIdx < SECTORS.length && d >= SECTORS[secIdx].to) {
           const sec = SECTORS[secIdx];
           const frac = d > dPrev ? (sec.to - dPrev) / (d - dPrev) : 1;
@@ -495,7 +494,7 @@
     const toWh = (j) => j / 3600;
     return {
       params: p, rec, attacks, dnf, events, trips, brakeBySection,
-      usedMah: usedAh * 1000, capacityMah: bat.capAh * 1000, meterMah: meterAh * 1000,
+      usedMah: usedAh * 1000, capacityMah: bat.capAh * 1000,
       switches, share48: driveS > 0 ? time48 / driveS : 0,
       totalLapS: attacks.reduce((s, x) => s + (x.finished ? x.lapS : 0), 0),
       energyWh: {
