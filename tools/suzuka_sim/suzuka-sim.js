@@ -192,6 +192,11 @@
     shiftDownKmh: null,
     shiftS: 0.5,
     breakerA2: 5,
+    // 上りだけ 24V にする試し (チームの案「下りは 48V、上りは 24V」)。null でなければ、2 速 (48V) で走っていて、勾配が
+    // climb24Grade より急で climb24MaxKmh より遅いときは 1 速 (24V) にし、上りが終わったら 2 速に戻す。速いときに 24V に
+    // すると、モーターの電圧が電池を超えて力が出ない (回生のおそれ) ので、climb24MaxKmh より遅いときだけにする
+    climb24Grade: null,
+    climb24MaxKmh: 45,
     // 上りだけ電流を増やす走り方: 勾配が boostGrade より急な上りで、ブレーカーの熱が boostHeatMax (0〜1) より
     // 少ない間だけ、電池の電流を boostA まで流す (null なら増やさない)
     boostA: null,
@@ -382,10 +387,14 @@
           if (p.coastBelowGrade !== null && grade < p.coastBelowGrade) fWant = 0;
           fWant = Math.max(0, fWant);
         }
-        // 電圧の切り替え: 1 速で shiftKmh に届いたら 2 速へ、2 速で shiftDownKmh より遅くなったら 1 速へ
+        // 電圧の切り替え: 1 速で shiftKmh に届いたら 2 速へ、2 速で shiftDownKmh より遅くなったら 1 速へ。
+        // climb24Grade があれば、遅い上りでは 1 速 (24V) にする (行ったり来たりしないよう、勾配に 0.5%、速さに 3km/h の幅を持たせる)
         if (dual && shiftLeft <= 0 && !tripped) {
           const kmh = v * 3.6;
-          const to = gear === 1 && kmh >= p.shiftKmh ? 2 : gear === 2 && p.shiftDownKmh !== null && kmh < p.shiftDownKmh ? 1 : 0;
+          const want24 = p.climb24Grade !== null && grade > p.climb24Grade - (gear === 1 ? 0.005 : 0)
+            && kmh < p.climb24MaxKmh - (gear === 2 ? 3 : 0);
+          const to = gear === 1 && kmh >= p.shiftKmh && !want24 ? 2
+            : gear === 2 && ((p.shiftDownKmh !== null && kmh < p.shiftDownKmh) || want24) ? 1 : 0;
           if (to) {
             shifts++;
             events.push({ t, attack: a + 1, d, section: sectionAt(d), kind: 'shift', to, kmh });
@@ -551,6 +560,7 @@
   }
 
   // 24V / 48V の切り替え (1 速 24V・2 速 48V) を比べる。shiftKmh は 1 速から 2 速に切り替える速さ [km/h]。
+  // 「上りだけ 24V」は、チームの案「下りは 48V、上りは 24V」を試すもの。
   // 全開 (アクセル開度 100) の電流は、24V で maxCurrentA (10A)、48V で breakerA2 (5A)。上りだけ増やす走り方は、
   // それぞれの定格の 1.2 倍 (24V で 12A、48V で 6A) まで
   function voltageStrategies(params, shiftKmh) {
@@ -566,6 +576,8 @@
       { key: 'v48_boost', name: `48V だけ 上りだけ ${b2}A`, note: '最初から 48V', params: Object.assign({ shiftKmh: 0 }, boost) },
       { key: 'shift_full', name: `1速 24V → 2速 48V 全開`, note: `${sk}km/h で 2 速に`, params: { shiftKmh: sk, cruiseKmh: 120 } },
       { key: 'shift_boost', name: `1速 24V → 2速 48V 上りだけ 1.2 倍`, note: `${sk}km/h で 2 速に`, params: Object.assign({ shiftKmh: sk }, boost) },
+      { key: 'climb24_full', name: '上りだけ 24V 全開', note: '勾配 2% より急で 45km/h より遅いときだけ 24V、ほかは 48V', params: { shiftKmh: sk, climb24Grade: 0.02, climb24MaxKmh: 45, cruiseKmh: 120 } },
+      { key: 'climb24_boost', name: '上りだけ 24V 上りだけ 1.2 倍', note: '勾配 2% より急で 45km/h より遅いときだけ 24V、ほかは 48V', params: Object.assign({ shiftKmh: sk, climb24Grade: 0.02, climb24MaxKmh: 45 }, boost) },
     ];
     return list.map((st) => Object.assign(st, { result: simulate(Object.assign({}, base, st.params)) }));
   }
