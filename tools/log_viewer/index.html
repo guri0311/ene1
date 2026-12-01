@@ -549,7 +549,7 @@ footer ul { margin: 0; padding-left: 18px; display: grid; gap: 3px; }
 
   // ---------------------------------------------------------------------------
   //  鈴鹿サーキットのシミュレーション (tools/suzuka_sim/suzuka-sim.js の物理モデル)
-  //  走り方を 4 つ計算し、電力計と同じ形の CSV (速さ・距離の列も) にしてから読む。標高とブレーカーの熱も付ける
+  //  走り方を 3〜4 つ計算し (控えめは全開で電池を 80% 使わないときは出ない)、電力計と同じ形の CSV (速さ・距離の列も) にしてから読む。標高とブレーカーの熱も付ける
   const SIM = window.SuzukaSim;
   if (SIM) $('suzuka').hidden = false;
   function loadSuzuka() {
