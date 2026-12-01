@@ -17,6 +17,9 @@ function check(ok, msg) {
 }
 const near = (x, want, tol) => Math.abs(x - want) <= tol;
 const f2 = (x) => (Number.isFinite(x) ? x.toFixed(2) : String(x));
+// 1 パルスで進む距離 [m] (スケッチの WHEEL_CIRCUMFERENCE_M ÷ SPEED_MAGNETS)
+const SKETCH = fs.readFileSync(path.join(HERE, '../../Ene1PowerMeter/Ene1PowerMeter.ino'), 'utf8');
+const PULSE_M = Number(SKETCH.match(/WHEEL_CIRCUMFERENCE_M\s*=\s*([\d.]+)/)[1]) / Number(SKETCH.match(/SPEED_MAGNETS\s*=\s*(\d+)/)[1]);
 
 const sdDir = process.argv[2];
 if (!sdDir) { console.error('使い方: node test.mjs <SD のディレクトリ>'); process.exit(2); }
@@ -88,7 +91,8 @@ console.log('\n== 5. 2 つ目の走行 (積算リセットのあと)');
 const s1 = C.stats(r1);
 check(near(s1.avgA, 4, 0.1), `平均電流 ${f2(s1.avgA)} A ≒ 4 A`);
 check(near(s1.mAh, 4 * s1.duration / 3.6, 2), `使用量 ${f2(s1.mAh)} mAh ≒ 4A × ${f2(s1.duration)} 秒`);
-check(r1.d[0] < 1, `積算リセットで距離も 0 から (先頭 ${f2(r1.d[0])} m)`);
+// リセットの直後に車輪が回り始めるので、最初の行 (50ms 後) までに磁石が 1 回来ることがある (車輪の向きしだい)
+check(r1.d[0] <= PULSE_M + 0.05, `積算リセットで距離も 0 から (先頭 ${f2(r1.d[0])} m、1 パルスぶん ${f2(PULSE_M)} m 以内)`);
 check(near(s1.distM, 200, 4), `距離 ${f2(s1.distM)} m ≒ 24km/h × 30 秒 = 200 m`);
 
 console.log('\n== 6. 電流の分布 (時間の重み付き)');

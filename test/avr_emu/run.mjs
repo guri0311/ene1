@@ -168,6 +168,9 @@ const SKETCH_SRC = fs.readFileSync(path.join(REPO, 'Ene1PowerMeter', 'Ene1PowerM
 const LOG_MS = Number(SKETCH_SRC.match(/LOG_INTERVAL_MS\s*=\s*(\d+)/)[1]);
 const FLUSH_MS = Number(SKETCH_SRC.match(/LOG_FLUSH_MS\s*=\s*(\d+)/)[1]);
 const PER_SEC = 1000 / LOG_MS;  // 1 秒あたりの行数
+// 車輪 1 周の距離と磁石の数 (車輪のパルスの間隔を、スケッチの換算と同じにする)
+const WHEEL_CIRC_M = Number(SKETCH_SRC.match(/WHEEL_CIRCUMFERENCE_M\s*=\s*([\d.]+)/)[1]);
+const WHEEL_MAGNETS = Number(SKETCH_SRC.match(/SPEED_MAGNETS\s*=\s*(\d+)/)[1]);
 // CSV の時刻列の刻みを調べる (ms 単位)
 function timeSteps(rows) {
   const t = rows.map((r) => Math.round(Number(r.split(',')[0]) * 1000));
@@ -182,7 +185,7 @@ function newBoard(opts = {}) {
   if (opts.files) sdAddFiles(img, opts.files);
   const f = opts.boot === 'optiboot' ? fwOptiboot : opts.boot === 'old' ? fwOldBoot : fw;
   const b = new Board({ program: f.program, symbols: f.symbols, sdImage: img, lcdAddr: opts.lcdAddr, echoSerial: true,
-    bootWord: opts.boot ? BOOT[opts.boot] : null });
+    bootWord: opts.boot ? BOOT[opts.boot] : null, wheelCircM: WHEEL_CIRC_M, wheelMagnets: WHEEL_MAGNETS });
   b.img = img;
   if (opts.noIna) b.ina.present = false;
   if (opts.noCard) b.sd.remove();
@@ -221,7 +224,7 @@ scenario('起動・表示・記録 (24V、10A・30km/h を 36 秒 → 100mAh・3
   expectLcd(b, 3, 'REC LOG000.CSV');
   expectSerial(b, /^time_s,voltage_V,current_A,power_W,charge_mAh,speed_kmh,distance_m$/, 'CSV の見出し行');
   b.ina.setCurrent(10);
-  b.setWheel(30);  // 車輪 1 周 1.571m に磁石 1 個 → 0.189 秒ごとにパルス (割り込みが動いている間も記録が乱れないか)
+  b.setWheel(30);  // 車輪 1 周 1.137m に磁石 1 個 → 0.136 秒ごとにパルス (割り込みが動いている間も記録が乱れないか)
   b.run(36000);
   showLcd(b);
   expectLcd(b, 0, 'V: 24.00V  I: 10.00A');
@@ -230,7 +233,7 @@ scenario('起動・表示・記録 (24V、10A・30km/h を 36 秒 → 100mAh・3
   expectLcd(b, 2, 'TIME  00:3');
   expectLcd(b, 2, '30.0km/h');
   expectSpeed(b, 29.98, 30.02);
-  // 30km/h x 36 秒 = 300m (パルスは 1.571m ごと)
+  // 30km/h x 36 秒 = 300m (パルスは 1.137m ごと)
   expectDist(b, 297, 302);
   const rows = csvRows(b.img, 'LOG000.CSV');
   check(rows && rows[0] === 'time_s,voltage_V,current_A,power_W,charge_mAh,speed_kmh,distance_m', `CSV の見出し行 (実際: "${rows && rows[0]}")`);

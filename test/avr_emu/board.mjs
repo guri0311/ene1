@@ -27,7 +27,7 @@ export function loadHex(text) {
 export class Board {
   // symbols: { brkval, heapStart } (ELF のシンボルアドレス)
   // bootWord: ブートローダの開始番地 (ワード単位)。null ならスケッチの 0 番地から起動する
-  constructor({ program, sdImage, symbols, lcdAddr = 0x3c, echoSerial = false, bootWord = null }) {
+  constructor({ program, sdImage, symbols, lcdAddr = 0x3c, echoSerial = false, bootWord = null, wheelCircM = 1.137, wheelMagnets = 1 }) {
     this.program = program;
     this.bootWord = bootWord;
     this.spiHang = false;      // 故障注入: SPI 転送が終わらない
@@ -46,8 +46,9 @@ export class Board {
     this.serialLine = '';
     this.button = false;
     // 速度センサー (D3): 車輪の磁石が来るたびに 1ms だけ LOW。チャタリングと数 us のノイズも作れる。
-    // 時刻はボードの通しのサイクル数で持つので、Nano がリセットされても車輪は回り続ける
-    this.wheel = { kmh: 0, circ: 1.571, magnets: 1, bounce: 0, noiseHz: 0 };
+    // 時刻はボードの通しのサイクル数で持つので、Nano がリセットされても車輪は回り続ける。
+    // 車輪 1 周の距離と磁石の数は、run.mjs がスケッチの WHEEL_CIRCUMFERENCE_M・SPEED_MAGNETS を読んで渡す
+    this.wheel = { kmh: 0, circ: wheelCircM, magnets: wheelMagnets, bounce: 0, noiseHz: 0 };
     this.wheelArmed = false;
     this.noiseArmed = false;
     this.d3Pulse = false;      // 磁石による LOW
