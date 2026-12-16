@@ -276,7 +276,7 @@ avr_emu を手元で動かす準備（CI と同じ組み合わせ）：
 # arduino-cli 1.1.1 を GitHub のリリースから入れる（別の場所に置いたら ARDUINO_CLI=/path/to/arduino-cli を付けて run.mjs を動かす）
 arduino-cli core update-index
 arduino-cli core install arduino:avr@1.8.8
-arduino-cli lib install SdFat@2.3.1
+arduino-cli lib install SdFat@2.3.0
 sed -i 's/#define SPI_DRIVER_SELECT 0/#define SPI_DRIVER_SELECT 2/' ~/Arduino/libraries/SdFat/src/SdFatConfig.h
 sudo apt-get install -y dosfstools mtools
 cd test/avr_emu && npm ci && node run.mjs

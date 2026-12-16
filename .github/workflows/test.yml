@@ -17,7 +17,7 @@ env:
   # 動作を確認した組み合わせに固定する (ライブラリの更新で結果が変わらないように)
   ARDUINO_CLI_VERSION: 1.1.1
   ARDUINO_AVR_CORE: arduino:avr@1.8.8
-  SD_LIBRARY: SdFat@2.3.1
+  SD_LIBRARY: SdFat@2.3.0
 
 jobs:
   host-sim:

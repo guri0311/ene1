@@ -49,7 +49,7 @@ node tools/suzuka_sim/cli.mjs [--firmware] [--set cdA=0.04]   # 鈴鹿シミュ�
 node tools/log_viewer/build-single.mjs             # テレメトリー画面の 1 ファイル版（tools/log_viewer/dist/）
 ```
 
-CI で固定しているバージョン：arduino-cli 1.1.1、arduino:avr 1.8.8、SdFat 2.3.1（SdFatConfig.h の SPI_DRIVER_SELECT を 2 に書き換え）、Node 22（avr-emu）。
+CI で固定しているバージョン：arduino-cli 1.1.1、arduino:avr 1.8.8、SdFat 2.3.0（SdFatConfig.h の SPI_DRIVER_SELECT を 2 に書き換え）、Node 22（avr-emu）。
 
 ## 変更するときの決まり
 
