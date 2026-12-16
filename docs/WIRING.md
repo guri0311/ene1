@@ -39,7 +39,7 @@ Ene1PowerMeter を Ene-1 KV-40 の車に組み込むときの配線。電池（�
 | W16 | Nano A5 | INA228 SCL・LCD SCL | 細線 | R2 4.7kΩ で 5V へ |
 | W17 | Nano 5V / GND | LCD VDD・BL+（6 番）/ VSS・BL−（7 番） | 細線 | コントラスト（V0）は未接続 |
 | W18 | Nano 5V / GND | microSD VCC / GND | 細線 | |
-| W19 | Nano D10・D11・D12・D13 | microSD CS・MOSI・MISO・SCK | 細線 | |
+| W19 | Nano D9・D10・D11・D12 | microSD CLK・DAT・CMD・CS | 細線 | ソフトウェア SPI。D13 は使わない |
 | W20 | Nano D2 | ボタン → GND | 細線 | 押すと D2 が GND につながる |
 | W21 | Nano 5V / GND / D3 | 速度センサー VCC / GND / OUT | 細線 3 本 | より線（できればシールド）。モーター線から離す |
 | W22 | USB モバイルバッテリー | Nano USB | USB ケーブル | 計器用の別電源（第10条）。7〜12V の別電池を VIN につないでもよい |
@@ -56,7 +56,7 @@ Ene1PowerMeter を Ene-1 KV-40 の車に組み込むときの配線。電池（�
 | A4 (SDA) / A5 (SCL) | INA228・LCD の SDA / SCL（I2C で共用） |
 | D2 | ボタン（内部プルアップ、押すと LOW） |
 | D3 | 速度センサー OUT（R3 4.7kΩ で 5V、C1 10nF で GND） |
-| D10 / D11 / D12 / D13 | microSD の CS / MOSI / MISO / SCK |
+| D9 / D10 / D11 / D12 | microSD の CLK（SCK）/ DAT（MISO）/ CMD（MOSI）/ CS |
 
 ### INA228 モジュール（#11228）
 

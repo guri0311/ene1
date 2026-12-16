@@ -239,7 +239,7 @@ REC LOG003.CSV     *      記録中のファイル（NO SD、INA!回数、ボタ
 | `SPEED_MAGNETS` / `SPEED_MAX_KMH` / `SPEED_MIN_KMH` | 1 / 110 / 3 | 110km/h より速くなる間隔のパルスはチャタリングとして捨てる（初期値では前のパルスから 51ms 以内） |
 | `SERIAL_DEBUG` / `USE_WATCHDOG` | 1 / 1 | |
 
-ピン：A4/A5 = I2C（INA228 0x40、LCD 0x3C〜0x3F を自動で探す）、D2 = ボタン、D3 = 速度センサー（INT1）、D10〜D13 = microSD（CS = D10）。
+ピン：A4/A5 = I2C（INA228 0x40、LCD 0x3C〜0x3F を自動で探す）、D2 = ボタン、D3 = 速度センサー（INT1）、D9〜D12 = microSD（ソフトウェア SPI。CLK = D9、DAT = D10、CMD = D11、CS = D12。D13 は使わない）。
 
 大きさ（arduino-cli 1.1.1、arduino:avr 1.8.8）：プログラム 27,402 バイト（89%）、グローバル変数 1,248 バイト（60%）。**エミュレーターで測った RAM の空きの最小は 328 バイト**（2026-12-01、48V の数え方を足したあと）なので、機能を足すときは RAM に気をつける。
 
@@ -264,7 +264,7 @@ time_s,voltage_V,current_A,power_W,charge_mAh,speed_kmh,distance_m
 
 | テスト | 中身 | コマンド | 時間 |
 |---|---|---|---|
-| test/host_sim | スケッチを PC 用にコンパイルし、Arduino・Wire・SD・SPI・EEPROM・ウォッチドッグを模擬して動かす。INA228・LCD・SD・車輪（チャタリング・ノイズも）のモデル。電源断（EEPROM は `<状態ファイル>.eeprom` に残る）、保存の途中の電源断、書き換え回数なども確かめる | `bash test/host_sim/run_tests.sh`（`SIM_SANITIZE=1` でメモリ破壊・未定義動作の検査） | 約 1 分 |
+| test/host_sim | スケッチを PC 用にコンパイルし、Arduino・Wire・SdFat・EEPROM・ウォッチドッグを模擬して動かす。INA228・LCD・SD・車輪（チャタリング・ノイズも）のモデル。電源断（EEPROM は `<状態ファイル>.eeprom` に残る）、保存の途中の電源断、書き換え回数なども確かめる | `bash test/host_sim/run_tests.sh`（`SIM_SANITIZE=1` でメモリ破壊・未定義動作の検査） | 約 1 分 |
 | test/log_viewer | host_sim が作った CSV を `logviewer-core.js` で読み、走行のつなぎ方・集計・ペース配分を確かめる | `bash test/log_viewer/run_tests.sh` | 数十秒 |
 | test/avr_emu | 実機と同じ .hex を avr8js（ATmega328P のエミュレーター）で動かす。INA228・LCD（RW1063）・SD（FAT32 イメージ、`fsck.fat` で確認）・車輪のモデル。ブートローダなし・Optiboot・旧ブートローダ。EEPROM は電源を切っても残る | `cd test/avr_emu && npm ci && node run.mjs` | 約 6〜8 分 |
 
@@ -276,7 +276,8 @@ avr_emu を手元で動かす準備（CI と同じ組み合わせ）：
 # arduino-cli 1.1.1 を GitHub のリリースから入れる（別の場所に置いたら ARDUINO_CLI=/path/to/arduino-cli を付けて run.mjs を動かす）
 arduino-cli core update-index
 arduino-cli core install arduino:avr@1.8.8
-arduino-cli lib install SD@1.3.0
+arduino-cli lib install SdFat@2.3.1
+sed -i 's/#define SPI_DRIVER_SELECT 0/#define SPI_DRIVER_SELECT 2/' ~/Arduino/libraries/SdFat/src/SdFatConfig.h
 sudo apt-get install -y dosfstools mtools
 cd test/avr_emu && npm ci && node run.mjs
 ```

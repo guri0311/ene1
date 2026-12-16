@@ -1,6 +1,6 @@
 // Ene1PowerMeter の実機バイナリ (.hex) を ATmega328P エミュレーターで動かすテスト
 //   cd test/avr_emu && npm install && node run.mjs [シナリオ名の一部]
-// 必要なもの: arduino-cli (arduino:avr コアと SD ライブラリ入り)、mkfs.fat / fsck.fat (dosfstools)、mtools
+// 必要なもの: arduino-cli (arduino:avr コアと SdFat ライブラリ入り。SdFatConfig.h の SPI_DRIVER_SELECT を 2 に)、mkfs.fat / fsck.fat (dosfstools)、mtools
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -75,7 +75,7 @@ function sdAddFiles(img, n) {
   }
   for (let k = 0; k < names.length; k += 100) execFileSync('mcopy', ['-i', img, ...names.slice(k, k + 100), '::'], { stdio: 'ignore' });
 }
-// Arduino の SD ライブラリは FAT32 の FSInfo (空きクラスタ数の目安) を更新しないので、
+// SdFat は FAT32 の FSInfo (空きクラスタ数の目安) を更新しないので、
 // fsck はいつも "Free cluster summary wrong" を出す。これは目安の値だけの差で中身には影響しないため除外し、
 // それ以外の指摘 (ファイルサイズとクラスタの不一致、交差リンクなど) があれば問題とする
 function fsck(img) {
@@ -85,7 +85,7 @@ function fsck(img) {
   return { ok: r.status === 0 || issues.length === 0, text: issues.length ? issues.join(' / ') : 'OK', fsinfoOnly: r.status !== 0 && issues.length === 0 };
 }
 
-// 記録中のファイルは、SD ライブラリが新しいクラスタを FAT に確保してから、次の書き込みの確定 (1 秒ごと) で
+// 記録中のファイルは、SdFat が新しいクラスタを FAT に確保してから、次の書き込みの確定 (1 秒ごと) で
 // ファイルサイズを書くまでの間、「クラスタの鎖がファイルサイズより長い」状態になる (確定済みの行はそのまま読める)。
 // 記録中に確かめるときは、その指摘だけなら確定を待ってもう一度確かめる。本当に壊れていれば待っても直らない
 const PENDING_SIZE = [/^\/LOG\d{3}\.CSV$/, /^\s*File size is \d+ bytes, cluster chain length is > \d+ bytes\.$/, /^\s*Truncating file to \d+ bytes\.$/];
@@ -533,7 +533,7 @@ scenario('I2C が固まる (ノイズ) → Wire のタイムアウトで復帰�
   expectClean(b);
 });
 
-// 想定外のハング (SPI 転送が終わらない) を起こし、ウォッチドッグからの復帰を確かめる
+// 想定外のハング (SD カードとの通信中に処理が固まる) を起こし、ウォッチドッグからの復帰を確かめる
 function hangAndRecover(b, label) {
   b.run(20000);
   const q = lcdCharge(b);
@@ -613,9 +613,8 @@ scenario('ボタンのチャタリング: 押す・離す瞬間のばたつき�
 
 scenario('SD カードの書き込みが遅い (毎回 250ms のビジー) → 記録も表示も止まらない', () => {
   const b = newBoard({ i: 6 });
-  // ビジー 1 バイトの確認に約 4.9us かかる (SPI 4MHz + ループ) ので 51000 バイトで約 250ms。
-  // SD 規格の書き込みビジー上限は 250ms。SD ライブラリのタイムアウトは 600ms (約 123000 バイト)
-  b.sd.writeBusyBytes = 51000;
+  // SD 規格の書き込みビジー上限は 250ms。SdFat のタイムアウトは 600ms
+  b.sd.writeBusyUs = 250000;
   b.run(40000);
   showLcd(b);
   expectLcd(b, 3, 'REC LOG000.CSV');

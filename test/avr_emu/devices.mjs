@@ -224,24 +224,47 @@ export class SdCard {
     this.fd = fs.openSync(imagePath, 'r+');
     this.blocks = Math.floor(fs.fstatSync(this.fd).size / 512);
     this.inserted = true;
-    this.writeBusyBytes = 200;  // 書き込み後のビジー (0x00) を返すバイト数
+    this.writeBusyUs = 1000;    // 書き込み後のビジー (0x00 を返す) の時間 [us]。時間で決めるので SPI の速さによらない
     this.stats = { reads: 0, writes: 0, cmds: 0 };
     this.powerUp();
   }
-  powerUp() { this.state = 'idle'; this.acmdCount = 0; this.appCmd = false; this.busy = 0; this.deselect(); }
-  deselect() { this.mode = 'cmd'; this.cmd = []; this.out = []; }  // ビジーは CS と関係なく続く
+  powerUp() { this.state = 'idle'; this.acmdCount = 0; this.appCmd = false; this.busyUntilUs = 0; this.deselect(); }
+  deselect() { this.mode = 'cmd'; this.cmd = []; this.out = []; this.rblock = -1; }  // ビジーは CS と関係なく続く
   remove() { this.inserted = false; this.deselect(); }
   insert() { this.inserted = true; this.powerUp(); }  // 挿し直すとカードは初期化前の状態に戻る
   close() { fs.closeSync(this.fd); }
+  // 複数ブロック読み出し (CMD18) 中は、CMD12 が来るまで次のブロックを続けて送る
+  refill() {
+    if (this.out.length || this.rblock < 0 || this.isBusy()) return;
+    if (this.rblock >= this.blocks) { this.rblock = -1; return; }
+    const buf = Buffer.alloc(512);
+    fs.readSync(this.fd, buf, 0, 512, this.rblock * 512);
+    this.stats.reads++;
+    this.rblock++;
+    this.out = [0xff, 0xfe, ...buf, 0xff, 0xff];
+  }
+  isBusy() { return this.board.timeUs < this.busyUntilUs; }
+  startBusy() { this.busyUntilUs = this.board.timeUs + this.writeBusyUs; }
   r1() { return this.state === 'ready' ? 0x00 : 0x01; }
+  // 次のバイトでカードが返す値 (transfer() が返す値と同じ。ソフトウェア SPI では送られてくるバイトより先に要る)
+  peek() {
+    if (!this.inserted) return 0xff;
+    this.refill();
+    if (this.out.length) return this.out[0];
+    return this.isBusy() ? 0x00 : 0xff;
+  }
   transfer(mosi, selected) {
     if (!this.inserted) return 0xff;
     if (!selected) { this.deselect(); return 0xff; }
     let miso = 0xff;
+    this.refill();
     if (this.out.length) miso = this.out.shift();
-    else if (this.busy > 0) { this.busy--; miso = 0x00; }  // 書き込み中 (ビジー)
+    else if (this.isBusy()) miso = 0x00;  // 書き込み中 (ビジー)
     if (this.mode === 'wtoken') {
-      if (mosi === 0xfe) { this.mode = 'wdata'; this.wbuf = []; }
+      if (mosi === 0xfe) { this.mode = 'wdata'; this.wbuf = []; this.multi = false; }
+    } else if (this.mode === 'mwtoken') {  // 複数ブロック書き込み (CMD25)
+      if (mosi === 0xfc) { this.mode = 'wdata'; this.wbuf = []; this.multi = true; }
+      else if (mosi === 0xfd) { this.startBusy(); this.mode = 'cmd'; }  // 終わりの合図
     } else if (this.mode === 'wdata') {
       this.wbuf.push(mosi);
       if (this.wbuf.length === 514) {  // データ 512 + CRC 2
@@ -249,8 +272,8 @@ export class SdCard {
         fs.writeSync(this.fd, buf, 0, 512, this.wblock * 512);
         this.stats.writes++;
         this.out = [0xe5];                 // データ受理
-        this.busy = this.writeBusyBytes;   // そのあとビジー (0x00) を返す
-        this.mode = 'cmd';
+        this.startBusy();                  // そのあとビジー (0x00) を返す
+        if (this.multi) { this.wblock++; this.mode = 'mwtoken'; } else this.mode = 'cmd';
       }
     } else if (this.cmd.length > 0 || (mosi & 0xc0) === 0x40) {
       this.cmd.push(mosi);
@@ -279,6 +302,19 @@ export class SdCard {
       fs.readSync(this.fd, buf, 0, 512, arg * 512);
       this.stats.reads++;
       return resp(0x00, 0xff, 0xfe, ...buf, 0xff, 0xff);
+    }
+    if (cmd === 18) {
+      if (arg >= this.blocks) return resp(0x40);
+      resp(0x00);
+      this.rblock = arg;  // R1 のあとに続けてブロックを送る (refill)
+      return;
+    }
+    if (cmd === 12) { this.rblock = -1; return resp(0x00); }  // 読み出しの停止 (1 バイト捨ててから R1)
+    if (cmd === 25) {
+      if (arg >= this.blocks) return resp(0x40);
+      this.wblock = arg;
+      this.mode = 'mwtoken';
+      return resp(0x00);
     }
     if (cmd === 24) {
       if (arg >= this.blocks) return resp(0x40);

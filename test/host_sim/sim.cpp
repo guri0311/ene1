@@ -10,8 +10,7 @@
 //   EEPROM の中身は <状態ファイル>.eeprom に保存し、電源投入 (cold) でも残す。
 #include "Arduino.h"
 #include "Wire.h"
-#include "SD.h"
-#include "SPI.h"
+#include "SdFat.h"
 #include "avr/eeprom.h"
 #include <vector>
 #include <algorithm>
@@ -25,8 +24,6 @@
 uint64_t g_us = 0;
 HardwareSerial Serial;
 TwoWire Wire;
-SDClass SD;
-SPIClass SPI;
 bool g_sdCardPresent = true;
 std::string g_sdDir;
 int g_sdFlushCount = 0;

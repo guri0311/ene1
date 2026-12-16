@@ -49,7 +49,7 @@ node tools/suzuka_sim/cli.mjs [--firmware] [--set cdA=0.04]   # 鈴鹿シミュ�
 node tools/log_viewer/build-single.mjs             # テレメトリー画面の 1 ファイル版（tools/log_viewer/dist/）
 ```
 
-CI で固定しているバージョン：arduino-cli 1.1.1、arduino:avr 1.8.8、SD 1.3.0、Node 22（avr-emu）。
+CI で固定しているバージョン：arduino-cli 1.1.1、arduino:avr 1.8.8、SdFat 2.3.1（SdFatConfig.h の SPI_DRIVER_SELECT を 2 に書き換え）、Node 22（avr-emu）。
 
 ## 変更するときの決まり
 
@@ -60,7 +60,7 @@ CI で固定しているバージョン：arduino-cli 1.1.1、arduino:avr 1.8.8�
 - Arduino IDE は関数のプロトタイプを自動で作るので、構造体の定義は、それを使うどの関数よりも上に置く（置かないと `'SavedRecord' was not declared` のようなエラーになる）
 - EEPROM の記録の形（20 バイト × 50 スロット、CRC16）を変えたら `EE_MAGIC` を変える（いまは 0xE1A2。0xE1A1 は距離の入る前の 16 バイトの形）
 - CSV の列を変えたら、`tools/log_viewer/logviewer-core.js` と `test/log_viewer` も合わせる。古い CSV（速さ・距離の列がないもの）も読めるままにする
-- ピン（A4/A5 I2C、D2 ボタン、D3 速度センサー、D10〜D13 SD）を変えたら、README・docs/WIRING.md・docs/wiring.svg も直す
+- ピン（A4/A5 I2C、D2 ボタン、D3 速度センサー、D9〜D12 SD。ソフトウェア SPI）を変えたら、README・docs/WIRING.md・docs/wiring.svg も直す
 - 変えたら host_sim と avr_emu の両方を回す。テストを飛ばしたり消したりして通さない
 
 ### 鈴鹿シミュレーション（tools/suzuka_sim/suzuka-sim.js）
