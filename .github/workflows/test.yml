@@ -17,7 +17,7 @@ env:
   # 動作を確認した組み合わせに固定する (ライブラリの更新で結果が変わらないように)
   ARDUINO_CLI_VERSION: 1.1.1
   ARDUINO_AVR_CORE: arduino:avr@1.8.8
-  SD_LIBRARY: SD@1.3.0
+  SD_LIBRARY: SdFat@2.3.0
 
 jobs:
   host-sim:
@@ -61,11 +61,14 @@ jobs:
       - name: FAT イメージ用のツール (dosfstools, mtools)
         run: sudo apt-get update -q && sudo apt-get install -y -q dosfstools mtools
 
-      - name: arduino:avr コアと SD ライブラリ
+      - name: arduino:avr コアと SdFat ライブラリ (ソフトウェア SPI の設定にする)
         run: |
           arduino-cli core update-index
           arduino-cli core install "$ARDUINO_AVR_CORE"
           arduino-cli lib install "$SD_LIBRARY"
+          CFG=~/Arduino/libraries/SdFat/src/SdFatConfig.h
+          sed -i 's/^#define SPI_DRIVER_SELECT 0$/#define SPI_DRIVER_SELECT 2/' "$CFG"
+          grep -q '^#define SPI_DRIVER_SELECT 2$' "$CFG"
 
       - name: ビルドとサイズ
         run: |

@@ -30,7 +30,7 @@ export class Board {
   constructor({ program, sdImage, symbols, lcdAddr = 0x3c, echoSerial = false, bootWord = null }) {
     this.program = program;
     this.bootWord = bootWord;
-    this.spiHang = false;      // 故障注入: SPI 転送が終わらない
+    this.spiHang = false;      // 故障注入: SD カードとの通信中に処理が固まる
     this.i2cHangCount = 0;     // 故障注入: I2C の応答をこの回数だけ返さない
     this.symbols = symbols;
     this.echoSerial = echoSerial;
@@ -88,14 +88,29 @@ export class Board {
     this.portB = new avr.AVRIOPort(cpu, avr.portBConfig);
     this.portC = new avr.AVRIOPort(cpu, avr.portCConfig);
     this.portD = new avr.AVRIOPort(cpu, avr.portDConfig);
-    const spi = new avr.AVRSPI(cpu, avr.spiConfig, F_CPU);
-    spi.onByte = (v) => {
-      if (this.spiHang) return;  // 転送完了を返さない
-      const selected = this.portB.pinState(2) === avr.PinState.Low;  // D10 = CS
-      const r = this.sd.transfer(v, selected);
-      cpu.addClockEvent(() => spi.completeTransfer(r), spi.transferCycles);
-    };
-    this.portB.addListener(() => { if (this.portB.pinState(2) !== avr.PinState.Low) this.sd.deselect(); });
+    // SD カードはソフトウェア SPI (モード 0): D9 = CLK (PB1)、D10 = DAT/MISO (PB2)、D11 = CMD/MOSI (PB3)、D12 = CS (PB4)。
+    // CLK が上がるたびに CMD の 1 ビットを受け取り、DAT に返事の 1 ビットを出す (スケッチは CLK を上げた直後に DAT を読む)
+    const { PinState } = avr;
+    let prevSck = false, bits = 0, rx = 0, tx = 0xff;
+    this.sdSelected = false;
+    this.portB.addListener(() => {
+      const pb = this.portB;
+      if (pb.pinState(4) !== PinState.Low) {  // CS が HIGH = 選ばれていない
+        if (this.sdSelected) this.sd.deselect();
+        this.sdSelected = false; bits = 0; rx = 0;
+        pb.setPin(2, true);
+        prevSck = pb.pinState(1) === PinState.High;
+        return;
+      }
+      if (!this.sdSelected) { this.sdSelected = true; bits = 0; rx = 0; tx = this.sd.peek(); }
+      const sck = pb.pinState(1) === PinState.High;
+      if (sck && !prevSck) {
+        pb.setPin(2, (tx & (0x80 >> bits)) !== 0);
+        rx = ((rx << 1) | (pb.pinState(3) === PinState.High ? 1 : 0)) & 0xff;
+        if (++bits === 8) { this.sd.transfer(rx, true); bits = 0; rx = 0; tx = this.sd.peek(); }
+      }
+      prevSck = sck;
+    });
     new avr.AVRWatchdog(cpu, avr.watchdogConfig, clock);
     new avr.AVREEPROM(cpu, this.eeprom);
     const origReset = cpu.reset.bind(cpu);
@@ -191,7 +206,8 @@ export class Board {
     const { avrInstruction } = avr;
     while (this.baseCycles + this.cpu.cycles < endCycles) {
       const cpu = this.cpu;
-      avrInstruction(cpu);
+      if (this.spiHang && this.sdSelected) cpu.cycles++;  // 固まった: 命令を進めず、時間 (タイマー・ウォッチドッグ) だけ進む
+      else avrInstruction(cpu);
       cpu.tick();
       if (this.baseCycles + cpu.cycles >= this.nextEventCyc) this.runEvents(this.baseCycles + cpu.cycles);
       const sp = cpu.SP;

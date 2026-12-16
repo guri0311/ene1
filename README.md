@@ -13,7 +13,7 @@ Ene-1 GP（電動カー競技）用の車載電力計。Arduino Nano で INA228 
 | マイコン | Arduino Nano（ATmega328P / 5V） |
 | 電流・電圧センサー | Strawberry Linux #11228（INA228、シャント 2mΩ、I2C 0x40）。ローレンジ（±40.96mV）で 20A まで測定 |
 | 表示 | 秋月 ACM2004D-FLW-FBW-IIC（20×4、RW1063） |
-| 記録 | microSD モジュール（SPI、CS = D10） |
+| 記録 | microSD モジュール（ソフトウェア SPI、CLK = D9 / DAT = D10 / CMD = D11 / CS = D12） |
 | ボタン | D2–GND 間（3 秒以上押して離す＝積算リセット） |
 | 速度センサー | 車輪に付けた磁石と、車体側のホール IC（オープンドレイン出力）。D3 に入力。[下の取り付け](#速度センサー車輪の磁石とホール-ic) |
 | 大電流の端子 | TE Dynamic D-5200 シリーズ 2 極（電池側・モーターコントローラー側に 1 組ずつ）。[下の配線](#電池モーターコントローラーとの接続te-dynamic-d-5200) |
@@ -21,7 +21,7 @@ Ene-1 GP（電動カー競技）用の車載電力計。Arduino Nano で INA228 
 | ピン | 用途 |
 |---|---|
 | A4 / A5 | I2C SDA / SCL（4.7kΩ で 5V へプルアップ） |
-| D10 / D11 / D12 / D13 | SD の CS / MOSI / MISO / SCK |
+| D9 / D10 / D11 / D12 | SD の CLK（SCK）/ DAT（MISO）/ CMD（MOSI）/ CS。D13 は使わない |
 | D2 | ボタン |
 | D3 | 速度センサー（INT1 の割り込みで数える。4.7kΩ で 5V へプルアップ） |
 
@@ -248,11 +248,19 @@ node tools/suzuka_sim/cli.mjs --set switch48=50  # 走りながら 24V と 48V �
 
 ## ビルド
 
-必要なライブラリ: SD（Wire / SPI は標準）
+必要なライブラリ: SdFat（Bill Greiman 作、2.x。Wire は標準）
 
 ```bash
-arduino-cli lib install SD
+arduino-cli lib install SdFat
 ```
+
+SD カードのピンが Nano の SPI 専用ピン（D11〜D13）と違うので、SdFat のソフトウェア SPI を使う。そのため **SdFat の設定を 1 行だけ書き換える**：`Arduino/libraries/SdFat/src/SdFatConfig.h`（Windows では `ドキュメント\Arduino\libraries\SdFat\src\SdFatConfig.h`）の
+
+```c
+#define SPI_DRIVER_SELECT 0
+```
+
+を `#define SPI_DRIVER_SELECT 2` にする。書き換え忘れはコンパイルエラー「SdFat の設定を変えてください」で分かる。SdFat を更新したら、もう一度書き換える。
 
 ```bash
 arduino-cli compile --fqbn arduino:avr:nano Ene1PowerMeter
@@ -266,7 +274,7 @@ push と PR のたびに、GitHub Actions（[.github/workflows/test.yml](.github
 
 実機に書き込むのと同じ .hex を ATmega328P エミュレーター（[avr8js](https://github.com/wokwi/avr8js)）で動かす。I2C には INA228 と LCD（RW1063）のモデル、SPI には FAT32 イメージを持つ SD カードのモデル、D3 には車輪のパルス（チャタリングと 2µs のノイズも作れる）をつなぎ、Optiboot・旧ブートローダも一緒に動かして確認する。CSV はイメージから読み出し、FAT の整合性は `fsck.fat` で確かめる。
 
-必要なもの: Node.js、arduino-cli（arduino:avr コアと SD ライブラリ）、dosfstools、mtools
+必要なもの: Node.js、arduino-cli（arduino:avr コアと、上の設定にした SdFat ライブラリ）、dosfstools、mtools
 
 ```bash
 cd test/avr_emu && npm install

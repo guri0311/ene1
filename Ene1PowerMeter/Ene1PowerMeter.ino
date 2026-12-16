@@ -3,7 +3,7 @@
  *   マイコン   : Arduino Nano (ATmega328P / 5V / 16MHz)
  *   センサー   : INA228 (Strawberry Linux #11228, シャント 2mΩ, I2C 0x40)
  *   表示       : 秋月 I2C キャラクター液晶 20x4 (ACM2004D-FLW-FBW-IIC, 制御IC RW1063)
- *   記録       : microSD (SPI, CS = D10)
+ *   記録       : microSD (ソフトウェア SPI。CLK = D9, DAT = D10, CMD = D11, CS = D12)
  *   速度センサー : 車輪の磁石 + ホール IC (またはリードスイッチ) を D3 (INT1) に。車輪 1 周の距離は
  *                  WHEEL_CIRCUMFERENCE_M で設定する
  *
@@ -34,19 +34,25 @@
  * 動作確認: test/host_sim (PC 上のシミュレーション) と test/avr_emu (実機バイナリを
  *           ATmega328P エミュレーターで動かすテスト)
  *
- * 必要なライブラリ: Wire, SPI (標準) / SD
+ * 必要なライブラリ: Wire (標準) / SdFat (Bill Greiman, 2.x)
+ *   SD カードのピンが D11〜D13 (ハードウェア SPI) ではないので、SdFat のソフトウェア SPI を使う。
+ *   SdFat の設定ファイル (Arduino/libraries/SdFat/src/SdFatConfig.h) の
+ *   「#define SPI_DRIVER_SELECT 0」を「#define SPI_DRIVER_SELECT 2」に書き換えてから書き込む
+ *   (書き換え忘れはコンパイルエラーで知らせる)
  *   LCD は自作の軽量ドライバ (lcd* 関数) で直接制御する
  *
  * ピン配置
  *   A4 = SDA, A5 = SCL  (INA228 と LCD で共用。4.7kΩ で 5V へ外付けプルアップ)
- *   D11 = MOSI, D12 = MISO, D13 = SCK, D10 = CS (SD カード)
+ *   D9 = CLK (SCK), D10 = DAT (MISO), D11 = CMD (MOSI), D12 = CS (SD カード。D13 は使わない)
  *   D2  = ボタン (内部プルアップ、押すと LOW)
  *   D3  = 速度センサー (内部プルアップ + 外付け 4.7kΩ を推奨、磁石が来ると LOW)
  */
 
 #include <Wire.h>
-#include <SPI.h>
-#include <SD.h>
+#include <SdFat.h>
+#if SPI_DRIVER_SELECT != 2
+#error "SdFat の設定を変えてください: Arduino/libraries/SdFat/src/SdFatConfig.h の SPI_DRIVER_SELECT を 2 にする"
+#endif
 #include <avr/wdt.h>
 #include <avr/eeprom.h>
 
@@ -76,7 +82,10 @@ constexpr uint16_t RESET_HOLD_MS   = 3000;     // 積算リセットの長押し
 // (と電源が落ちていた間) の積算が数えられない。短くすると EEPROM の書き換え寿命が縮む (下の EEPROM の節)
 constexpr uint16_t EE_SAVE_MS      = 2000;
 constexpr uint16_t BTN_STUCK_MS    = 10000;    // これ以上押されたままなら故障 (ショート) とみなす [ms]
-constexpr uint8_t  PIN_SD_CS       = 10;
+constexpr uint8_t  PIN_SD_CS       = 12;      // microSD 8 CS
+constexpr uint8_t  PIN_SD_SCK      = 9;       // microSD 5 CLK
+constexpr uint8_t  PIN_SD_MISO     = 10;      // microSD 6 DAT (カード → Nano)
+constexpr uint8_t  PIN_SD_MOSI     = 11;      // microSD 7 CMD (Nano → カード)
 constexpr uint8_t  PIN_BTN         = 2;
 constexpr uint8_t  PIN_SPEED       = 3;        // 速度センサー (INT1。外部割り込みが使えるのは D2 と D3 だけ)
 #define SERIAL_DEBUG 1   // 1: 起動時の I2C スキャン結果と CSV を USB シリアル (115200bps) に出す
@@ -202,7 +211,11 @@ const char CSV_HEADER[] PROGMEM = "time_s,voltage_V,current_A,power_W,charge_mAh
 // ============================================================================
 //  グローバル
 // ============================================================================
-File logFile;
+// SD カードはソフトウェア SPI (ピンは上の PIN_SD_*)。SHARED_SPI = 操作ごとに CS を戻す
+// (flush のあとに自前で CMD13 を送るため)
+SoftSpiDriver<PIN_SD_MISO, PIN_SD_MOSI, PIN_SD_SCK> sdSpi;
+SdFat32 sd;
+File32 logFile;
 char logName[13] = "";          // 記録中のファイル名 (8.3 形式)
 
 struct Measurement {
@@ -739,7 +752,7 @@ void logFileName(char *name, uint16_t index) {
 }
 
 // LOG000.CSV〜LOG999.CSV の空き番号で新規作成し、logName に名前を入れる。
-// SD.exists() は毎回ルートディレクトリを先頭から読むので、0 から 1 つずつ調べると
+// sd.exists() は毎回ルートディレクトリを先頭から読むので、0 から 1 つずつ調べると
 // ファイルが数百個あるときに数秒〜数十秒かかり、ウォッチドッグで再起動を繰り返してしまう。
 // ファイルは番号順に作られるので、二分探索で「最後のファイルの次」を約 10 回の確認で見つける
 // (途中の番号が抜けていても、見つかるのは必ず存在しない番号なので上書きはしない)
@@ -749,14 +762,14 @@ bool openNewLog() {
   while (lo < hi) {
     uint16_t mid = (lo + hi) / 2;
     logFileName(name, mid);
-    if (SD.exists(name)) lo = mid + 1; else hi = mid;
+    if (sd.exists(name)) lo = mid + 1; else hi = mid;
     wdtKick();
   }
   for (uint16_t idx = lo; idx < 1000; idx++) {
     logFileName(name, idx);
     wdtKick();
-    if (SD.exists(name)) continue;
-    logFile = SD.open(name, FILE_WRITE);
+    if (sd.exists(name)) continue;
+    logFile = sd.open(name, FILE_WRITE);
     if (!logFile) return false;
     logFile.println((const __FlashStringHelper *)CSV_HEADER);
     logFile.flush();
@@ -781,7 +794,7 @@ void printSdStatus() {
 // 起動時だけ SD カードを初期化してログを開く。カードが無いと最大 2 秒ほどかかる
 void sdBegin() {
   wdtKick();
-  sdOk = SD.begin(PIN_SD_CS) && openNewLog();
+  sdOk = sd.begin(SdSpiConfig(PIN_SD_CS, SHARED_SPI, SD_SCK_MHZ(0), &sdSpi)) && openNewLog();
   wdtKick();
   if (!sdOk) logName[0] = '\0';
   printSdStatus();
@@ -815,17 +828,15 @@ void printCsvRow(Print &out, uint32_t elapsedMs) {
 // 512 バイト書き進んだとき (十数秒後) まで遅れる。これを flush のたびの確認で数秒以内にする。
 // 抜けたカードは応答せず (0xFF のまま)、挿し直したカードは未初期化なので R1 が 0 にならない
 bool sdCardResponds() {
-  SPI.beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE0));
   digitalWrite(PIN_SD_CS, LOW);
-  SPI.transfer(0xFF);
+  sdSpi.send(0xFF);
   const uint8_t cmd13[6] = {0x40 | 13, 0, 0, 0, 0, 0xFF};
-  for (uint8_t i = 0; i < 6; i++) SPI.transfer(cmd13[i]);
+  for (uint8_t i = 0; i < 6; i++) sdSpi.send(cmd13[i]);
   uint8_t r1 = 0xFF;
-  for (uint8_t i = 0; i < 10 && (r1 & 0x80); i++) r1 = SPI.transfer(0xFF);  // R1 を待つ
-  SPI.transfer(0xFF);  // R2
+  for (uint8_t i = 0; i < 10 && (r1 & 0x80); i++) r1 = sdSpi.receive();  // R1 を待つ
+  sdSpi.receive();  // R2
   digitalWrite(PIN_SD_CS, HIGH);
-  SPI.transfer(0xFF);
-  SPI.endTransaction();
+  sdSpi.send(0xFF);
   return r1 == 0x00;
 }
 

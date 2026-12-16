@@ -114,10 +114,10 @@
     <text x="562" y="478" text-anchor="end">GND</text>
     <text x="562" y="506" text-anchor="end">A4 (SDA)</text>
     <text x="562" y="534" text-anchor="end">A5 (SCL)</text>
-    <text x="562" y="562" text-anchor="end">D10 (CS)</text>
-    <text x="562" y="590" text-anchor="end">D11 (MOSI)</text>
-    <text x="562" y="618" text-anchor="end">D12 (MISO)</text>
-    <text x="562" y="646" text-anchor="end">D13 (SCK)</text>
+    <text x="562" y="562" text-anchor="end">D9 (CLK)</text>
+    <text x="562" y="590" text-anchor="end">D10 (DAT)</text>
+    <text x="562" y="618" text-anchor="end">D11 (CMD)</text>
+    <text x="562" y="646" text-anchor="end">D12 (CS)</text>
     <text x="562" y="674" text-anchor="end">D2 (ボタン)</text>
     <text x="562" y="702" text-anchor="end">D3 (速度)</text>
     <text x="410" y="560">USB</text>
@@ -167,10 +167,10 @@
   <text class="ttl" x="660" y="560">microSD モジュール</text>
   <g class="pin">
     <text x="660" y="580">VCC → 5V / GND</text>
-    <text x="660" y="598">CS ← D10</text>
-    <text x="660" y="614">MOSI ← D11</text>
-    <text x="660" y="630">MISO → D12</text>
-    <text x="660" y="646">SCK ← D13</text>
+    <text x="660" y="598">CLK ← D9</text>
+    <text x="660" y="614">DAT → D10</text>
+    <text x="660" y="630">CMD ← D11</text>
+    <text x="660" y="646">CS ← D12</text>
   </g>
   <polyline class="spi" points="570,558 590,558 590,594 650,594"/>
   <polyline class="spi" points="570,586 586,586 586,610 650,610"/>
